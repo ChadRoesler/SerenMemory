@@ -186,6 +186,58 @@ def test_a_tie_goes_to_short_then_long(client):
 
 
 def test_more_shared_tags_still_lead_a_nearer_entry(client):
+    # the order a caller gets when it does not ask for another: the count first
     two = _add_short(client, "nothing to do with the question at all", "alpha, beta")
     near = _add_short(client, "why the licence moved", "alpha")
     assert _ids(_by_topic(client, ["alpha", "beta"], query="why the licence moved")) == [two, near]
+    assert _ids(_by_topic(client, ["alpha", "beta"], query="why the licence moved", order="sideways")) == [two, near], \
+        "a word it does not know reads as the count"
+
+
+# -- order "rarity" (26 Nov 2026; asked for, never imposed, since 29 Nov) ------------------------
+def test_by_rarity_more_shared_tags_lead_only_when_the_entry_is_also_on_the_subject(client):
+    # By the count, two tags on something that has nothing to do with the question beat one
+    # tag on the very thing asked. By rarity the tags' weight is multiplied by nearness:
+    # about as near, more tags lead; far off, they do not.
+    two = _add_short(client, "why the licence moved, and who asked for it", "alpha, beta")
+    one = _add_short(client, "why the licence moved, and when it did", "alpha")
+    assert _ids(_by_topic(client, ["alpha", "beta"], query="why the licence moved", order="rarity")) == [two, one]
+    off = _add_short(client, "nothing to do with the question at all", "gamma, delta")
+    near = _add_short(client, "why the licence moved", "gamma")
+    assert _ids(_by_topic(client, ["gamma", "delta"], query="why the licence moved", order="rarity")) == [near, off]
+    assert _ids(_by_topic(client, ["gamma", "delta"], query="why the licence moved")) == [off, near], "by the count, as shipped"
+
+
+def test_by_rarity_a_rare_tag_outweighs_three_common_ones(client):
+    # By the bare count, three tags that most of the store carries outvoted the one
+    # tag the question was about. Each store counts its own tags.
+    for i in range(12):
+        _add_short(client, f"filler note number {i}", "design, home, roadmap")
+    generic = _add_short(client, "something about the roadmap for the design of the home", "design, home, roadmap, misc")
+    rare = _add_short(client, "the night of the bishop sacrifice", "chess")
+    plain = _by_topic(client, ["design", "home", "roadmap", "chess"], n_results=50)
+    assert _ids(plain).index(generic) < _ids(plain).index(rare), "without a question: the count, as it always was"
+    asked = _by_topic(client, ["design", "home", "roadmap", "chess"], n_results=50, query="what happened to the bishop", order="rarity")
+    assert _ids(asked)[0] == rare, "by rarity: the tag one entry carries leads the three that thirteen do"
+    by = {h["id"]: h for h in asked["hits"]}
+    assert by[rare]["overlap"] == 1 and by[generic]["overlap"] == 3 and by[rare]["strength"] > by[generic]["strength"]
+    assert all(h["strength"] is None for h in plain["hits"])
+    counted = _by_topic(client, ["design", "home", "roadmap", "chess"], n_results=50, query="what happened to the bishop")
+    assert _ids(counted).index(generic) < _ids(counted).index(rare), "by the count the three common tags still lead"
+    assert {h["id"]: h["strength"] for h in counted["hits"]}[rare] == by[rare]["strength"], "the weight is reported either way"
+
+
+def test_by_rarity_nearness_can_overrule_the_rarer_tag(client):
+    # Rarity first was no better than the count: the rarest tag took every seat however
+    # far off it sat. The weight is multiplied by nearness, so a common tag on the very
+    # thing asked about beats a rare tag on something else.
+    for i in range(6):
+        _add_short(client, f"another evening in the kitchen, number {i}", "kitchen")
+    on_subject = _add_short(client, "the night the kitchen was finished and the first sheet went on the fridge", "kitchen")
+    off_subject = _add_short(client, "quarterly tax paperwork for the accountant", "paperwork")
+    asked = _by_topic(client, ["kitchen", "paperwork"], n_results=50, order="rarity",
+                      query="the night the kitchen was finished and the first sheet went on the fridge")
+    by = {h["id"]: h for h in asked["hits"]}
+    assert by[off_subject]["strength"] > by[on_subject]["strength"], "the paperwork tag is the rarer one"
+    assert _ids(asked)[0] == on_subject, "and the kitchen note still leads: it is the one the question is about"
+    assert _ids(asked).index(off_subject) > 0

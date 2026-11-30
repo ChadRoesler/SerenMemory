@@ -322,8 +322,8 @@ def _attach_surroundings(store, hits: list[SearchHit], *, inline: bool, recent: 
                     rest = [r for r in out["recent"] if r["id"] != h.matched_via.get("id")]
                     out["recent"] = [{"id": h.matched_via["id"], "content": h.matched_via.get("content"),
                                       "created_at": h.matched_via.get("created_at")}] + rest[: max(0, recent - 1)]
-            # An episode that hangs on other cores too says which (Chad, 25 Nov
-            # 2026: "sats that hang on two core bring their other core id").
+            # An episode that hangs on other cores too says which (design note,
+            # 25 Nov 2026: a satellite on two cores brings the other core's id).
             # Ids, not content: a pointer costs next to nothing to carry, and
             # get_satellites on one of them is the second look for whoever
             # wants it. Absent when this core is the episode's only home.
@@ -360,10 +360,11 @@ async def by_topic(request: Request,
         include_satellites=req.include_satellites,
         exclude_ids=req.exclude_ids,
         query=req.query,
+        order=req.order,
     )
     hits = [TopicHit(
         tier=r["tier"], content=r["content"], topic=r["metadata"].get("topic"),
-        matched_topics=r["matched_topics"], overlap=r["overlap"], raw_distance=r.get("raw_distance"),
+        matched_topics=r["matched_topics"], overlap=r["overlap"], raw_distance=r.get("raw_distance"), strength=r.get("strength"),
         id=r["id"], metadata=r["metadata"],
     ) for r in rows]
     return TopicSearchResponse(topics=req.topics, hits=hits, searched_tiers=searched)

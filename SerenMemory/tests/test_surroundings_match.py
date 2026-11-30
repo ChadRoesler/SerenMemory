@@ -47,7 +47,7 @@ def _search(client, q, n=5, **kw):
 
 
 FEET = "When the world turned to Feet all four survivors were insane and bit the stone feet"
-SMELL = "Smell world put the tank inside the dung ball of the Dung Beetle Knight"
+MUD = "Mud world put the tank inside the burrow of the Great Mole King"
 
 
 @pytest.fixture
@@ -55,7 +55,7 @@ def campaign(client):
     """One core, four episodes, written oldest to newest."""
     core = _core(client, "The user's tabletop campaign stories.")
     sats = {"feet": _attach(client, core, FEET),
-            "smell": _attach(client, core, SMELL),
+            "mud": _attach(client, core, MUD),
             "antelope": _attach(client, core, "The archer stayed in the tall grass and fired arrows at the Screaming Antelope."),
             "phoenix": _attach(client, core, "The Phoenix vomited rainbows on the glass cannon in lantern year nine.")}
     return core, sats
@@ -84,7 +84,7 @@ def test_surroundings_n_is_how_many_ride(client, campaign):
 def test_match_order_puts_the_episodes_the_question_matched_first(client, campaign):
     core, sats = campaign
     # n_results 1 keeps the long tier's fetch window at two rows: the Feet episode
-    # (the question's own words) and the Smell world one (it shares 'the', 'world', 'of').
+    # (the question's own words) and the Mud world one (it shares 'the', 'world', 'of').
     q = FEET + " world of the"
     got = next(h for h in _search(client, q, n=1, with_surroundings=True, surroundings_by="match", surroundings_n=4)
                if h["id"] == core)
@@ -95,7 +95,7 @@ def test_match_order_puts_the_episodes_the_question_matched_first(client, campai
     assert [r["raw_distance"] for r in matched] == sorted(r["raw_distance"] for r in matched), "nearest first"
     filled = [r["id"] for r in recent if r["raw_distance"] is None]
     assert len(recent) == 4 and len(matched) >= 1
-    newest_first = [sats[k] for k in ("phoenix", "antelope", "smell", "feet")]
+    newest_first = [sats[k] for k in ("phoenix", "antelope", "mud", "feet")]
     assert filled == [i for i in newest_first if i in filled], "what did not match fills in newest first"
     assert all(set(r) == {"id", "content", "created_at", "raw_distance"} for r in recent)
 
@@ -134,7 +134,7 @@ def test_a_page_may_ask_for_two_hundred_rows_and_no_more(client, campaign):
 
 
 def test_an_episode_on_two_cores_says_which_other_core(client):
-    # Chad, 25 Nov 2026: "sats that hang on two core bring their other core id".
+    # Design note, 25 Nov 2026: a satellite on two cores brings the other core's id.
     # An id, not content: it costs next to nothing, and it is a second look for whoever wants one.
     a = _core(client, "The user's tabletop campaign stories.")
     b = _core(client, "The friends the user played board games with at an old job.")
@@ -142,7 +142,7 @@ def test_an_episode_on_two_cores_says_which_other_core(client):
     r = client.post(f"/drafts/{did}/review", json={"decisions": [
         {"op": 0, "verdict": "approve", "restate": False, "edited_also_core_ids": [b]}]}).json()
     shared = r["results"][0]["satellite_id"]
-    alone = _attach(client, a, SMELL)
+    alone = _attach(client, a, MUD)
     hits = {h["id"]: h for h in _search(client, "tabletop campaign stories and the friends from the old job",
                                         with_surroundings=True, surroundings_n=5)}
     under_a = {x["id"]: x for x in hits[a]["surroundings"]["recent"]}

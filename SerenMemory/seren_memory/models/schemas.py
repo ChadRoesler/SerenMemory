@@ -377,6 +377,10 @@ class TopicSearchRequest(BaseModel):
     # in, and the question orders them (nearest first, then tier, then date).
     # Left out, the order is what it always was: most shared tags, then newest.
     query: Optional[str] = None
+    # How the tagged entries are ranked when a question came along: "count" (most
+    # shared tags, then nearest: what shipped) or "rarity" (the tags weighed by
+    # how rare each is, times nearness). Anything else reads as "count".
+    order: str = "count"
 
 
 class TopicHit(BaseModel):
@@ -386,6 +390,7 @@ class TopicHit(BaseModel):
     matched_topics: list[str]      # which requested tags this entry carries
     overlap: int                   # how many requested tags matched (association strength)
     raw_distance: Optional[float] = None   # cosine distance to the question, when one was given
+    strength: Optional[float] = None       # the matched tags weighed by how rare each is here, when a question was given
     id: str
     metadata: dict[str, Any]
 

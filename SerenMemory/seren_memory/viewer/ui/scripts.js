@@ -598,7 +598,7 @@ async function switchTab(tier) {
 const MAP = { graph: null, data: null, byId: new Map(), layout: 'meaning', sats: true,
               rotate: !matchMedia('(prefers-reduced-motion: reduce)').matches,
               selected: null, hood: null, hoodLinks: null, lit: null, lib: null, fitted: false,
-              twinkle: true };      // the stars' twinkle, the memories' glints and their breathing: one switch
+              twinkle: true };      // the far stars' twinkle and the memories' breathing: one switch
 
 function loadMapLib() {
     if (window.ForceGraph3D) return Promise.resolve();
@@ -657,9 +657,191 @@ function mapNodeColor(n) {
     return hslRgba(n.hue, 70, 76, dim ? 0.07 : 0.8);
 }
 
-function mapNodeVal(n) {
-    if (n.kind === 'core') return 3 + 1.6 * Math.sqrt(n.evidence || 1) + (n.verbatim ? 1 : 0);
-    return n.was_core ? 0.45 : 0.8;
+// A node's radius, in the map's own units: the Callosum's sizes (26 Nov 2026),
+// so evidence shows as it does in its sky - a core nine episodes stand behind
+// is half again the width of one with a single episode, where the cube root
+// the library takes of a "value" had flattened that to a fifth.
+function mapNodeR(n) {
+    if (n.kind === 'core') return 0.35 * (9 + 4 * Math.sqrt(n.evidence || 1) + (n.verbatim ? 4 : 0));
+    return n.was_core ? 1.8 : 2.2;
+}
+
+// the library sizes a node by the cube root of its value: hand it the value that comes out at mapNodeR
+function mapNodeVal(n) { return Math.pow(mapNodeR(n) / 3, 3); }
+
+// ---- the Callosum's look (26 Nov 2026) ------------------------------------------
+// Design note: the stars here are drawn the way the Callosum's sky draws its
+// cores and satellites, so the two maps read as one. There a core is a lit ball in the hue of where it
+// sits, round to the eye (a moon lights it from the upper left and its
+// underside falls away), with a soft halo added over it that gives it its
+// push; a satellite is a smaller, quieter ball in its core's hue, dark slate
+// until the moon finds it; a faint haze hangs over the busiest cores. Same
+// hues, same sizes, same halo, same breathing here.
+//
+// Why it is not the Callosum's code carried over: the Callosum draws with its
+// own three.js (r159). This map's 3D library bundles a newer one (r183) and
+// hands none of it out, and the two do not mix: a material made by the older is
+// missing what the newer renderer calls on it. So the pieces are taken from
+// what the library itself has made (mapKit): a mesh and a sphere from the first
+// node it draws, a shader material from its post-processing pass. That is why
+// the map shows the library's plain balls for a frame before these go on.
+//
+// And why a shader: the Callosum's scene is dim and moonlit, and its balls
+// glow by their own colour. This scene is brightly and flatly lit, for the
+// links' sake, and under those lamps the same ball is a flat disc of colour
+// (the first try, the same day). So a star here carries its own light: the
+// Callosum's moon, its sky-and-ground fill and its ambient, written out below
+// with that scene's own numbers, in linear light as its renderer works them.
+const STAR_VS = `
+varying vec3 vN; varying vec3 vW;
+void main() {
+    vec4 w = modelMatrix * vec4(position, 1.0);
+    vW = w.xyz;
+    vN = normalize(mat3(modelMatrix) * normal);
+    gl_Position = projectionMatrix * viewMatrix * w;
+}`;
+const STAR_FS = `
+uniform vec3 uCol; uniform vec3 uEmis; uniform float uOpacity; uniform float uShine;
+varying vec3 vN; varying vec3 vW;
+const vec3 MOON = vec3(-0.4867, 0.8111, 0.3244);            // from (-300, 500, 200)
+const vec3 MOON_COL = vec3(0.6239, 0.7454, 1.0) * 0.9;      // 0xcfe0ff at 0.9
+const vec3 SKY = vec3(0.2747, 0.3916, 1.0) * 0.55;          // 0x8fa8ff at 0.55, from above
+const vec3 GROUND = vec3(0.0033, 0.0040, 0.0091) * 0.55;    // 0x0b0d18, from below
+const vec3 AMBIENT = vec3(0.0513, 0.0685, 0.1620) * 0.35;   // 0x404a70 at 0.35
+void main() {
+    vec3 n = normalize(vN);
+    float d = max(dot(n, MOON), 0.0);
+    vec3 light = MOON_COL * d + mix(GROUND, SKY, 0.5 * n.y + 0.5) + AMBIENT;
+    vec3 c = uCol * light * 0.3183 + uEmis;
+    vec3 h = normalize(MOON + normalize(cameraPosition - vW));
+    c += MOON_COL * uShine * pow(max(dot(n, h), 0.0), 120.0) * step(0.001, d);
+    gl_FragColor = vec4(c, uOpacity);
+    #include <colorspace_fragment>
+}`;
+// a glow: a square that always faces the camera, fading from its middle the
+// way the Callosum's painted one does (uFade: the alpha at the middle, the
+// alpha at the knee, and how far out the knee is)
+const GLOW_VS = `
+varying vec2 vP;
+void main() {
+    vP = position.xy;
+    vec4 mv = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+    mv.xy += position.xy * vec2(length(modelMatrix[0].xyz), length(modelMatrix[1].xyz));
+    gl_Position = projectionMatrix * mv;
+}`;
+const GLOW_FS = `
+uniform vec3 uCol; uniform float uOpacity; uniform vec3 uFade;
+varying vec2 vP;
+void main() {
+    float r = length(vP);
+    if (r >= 1.0) discard;
+    float a = r < uFade.z ? mix(uFade.x, uFade.y, r / uFade.z) : mix(uFade.y, 0.0, (r - uFade.z) / (1.0 - uFade.z));
+    gl_FragColor = vec4(uCol, uOpacity * a);
+    #include <colorspace_fragment>
+}`;
+
+function mapKit() {
+    if (MAP.kit || MAP.kit === false) return MAP.kit;
+    const first = MAP.data && MAP.data.nodes.find(n => n.__threeObj && n.__threeObj.geometry && n.__threeObj.material);
+    if (!first) return null;
+    const o = first.__threeObj, Mesh = o.constructor, Ball = o.geometry.constructor;
+    const Geo = Object.getPrototypeOf(Ball), Attr = o.geometry.getAttribute('position').constructor;
+    const Thing = Object.getPrototypeOf(Mesh), Color = o.material.color.constructor;
+    const pass = MAP.graph.postProcessingComposer && MAP.graph.postProcessingComposer();
+    const Shader = pass && pass.copyPass && pass.copyPass.material && pass.copyPass.material.constructor;
+    if (!Shader) {
+        // a library that keeps its shader material somewhere else: the map stays in the library's plain look
+        console.warn('Stars: no shader material to be had from the 3D library; the plain look stays');
+        return (MAP.kit = false);
+    }
+    const square = new Geo();
+    square.setAttribute('position', new Attr([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
+    square.setIndex([0, 1, 2, 0, 2, 3]);
+    const star = (opaque) => new Shader({ vertexShader: STAR_VS, fragmentShader: STAR_FS, transparent: true, depthWrite: opaque,
+        uniforms: { uCol: { value: new Color() }, uEmis: { value: new Color() }, uOpacity: { value: 1 }, uShine: { value: 0.17 } } });
+    const glow = (col, opacity, fade) => new Shader({ vertexShader: GLOW_VS, fragmentShader: GLOW_FS, transparent: true,
+        depthWrite: false, blending: 2 /* additive */,
+        uniforms: { uCol: { value: new Color().copy(col) }, uOpacity: { value: opacity }, uFade: { value: fade } } });
+    const V3 = MAP.graph.camera().position.constructor;
+    MAP.kit = { Mesh, Thing, Color, star, glow, square, skins: new Map(), ball: new Ball(1, 24, 16),
+                halo: new V3(1, 0.65, 0.25), haze: new V3(0.55, 0.12, 0.5), dusk: new Color(0x2a2d40),
+                gold: new Color(0xffd66e), grey: new Color(0x8a93a6), cream: new Color(0xfff3c4), white: new Color(0xffffff) };
+    return MAP.kit;
+}
+
+// one node's own object: its ball, and for a core its halo
+function mapStar(n) {
+    const K = MAP.kit, core = n.kind === 'core', r = mapNodeR(n);
+    n._col = new K.Color().setHSL(n.hue / 360, core ? 0.88 : 0.7, core ? (n.superseded_by ? 0.42 : 0.64) : 0.76);
+    const o = new K.Thing();
+    n._ball = new K.Mesh(K.ball, core ? K.star(true) : mapSatSkin(n._col, 'sat'));
+    n._ball.scale.setScalar(r);
+    o.add(n._ball);
+    n._halo = null;
+    if (core) {
+        n._halo = new K.Mesh(K.square, K.glow(n._col, 0.45, K.halo));
+        n._halo.scale.setScalar(r * 2.5);                       // the Callosum's halo to its ball
+        n._halo.raycast = () => {};                             // a hand lands on the ball, never on its glow
+        n._halo.renderOrder = 1;
+        o.add(n._halo);
+    }
+    mapDress(n);
+    return o;
+}
+
+// satellites share a skin with every other of their colour and state: five hundred of them, a few dozen skins
+function mapSatSkin(col, state) {
+    const K = MAP.kit, key = col.getHex() + state;
+    let m = K.skins.get(key);
+    if (!m) {
+        m = K.star(state !== 'dim');
+        m.uniforms.uCol.value.copy(col);
+        if (state === 'lit') m.uniforms.uEmis.value.copy(col).multiplyScalar(0.9); else m.uniforms.uEmis.value.copy(K.dusk);
+        m.uniforms.uOpacity.value = state === 'dim' ? 0.1 : state === 'old' ? 0.55 : 1;
+        m.uniforms.uShine.value = 0.08;
+        K.skins.set(key, m);
+    }
+    return m;
+}
+
+// how a node looks right now: itself, lit by a search, chosen, or stood back behind what is
+function mapDress(n) {
+    const K = MAP.kit;
+    if (!K || !n._ball) return;
+    const dim = (MAP.hood && !MAP.hood.has(n.id)) || (MAP.lit && !MAP.lit.has(n.id));
+    const lit = !!(MAP.lit && MAP.lit.has(n.id)), chosen = MAP.selected === n;
+    const col = lit ? K.gold : n.was_core ? K.grey : n.verbatim ? K.cream : n._col;
+    if (n.kind !== 'core') {
+        n._ball.material = mapSatSkin(col, dim ? 'dim' : lit ? 'lit' : n.was_core ? 'old' : 'sat');
+        return;
+    }
+    const m = n._ball.material, u = m.uniforms;
+    u.uCol.value.copy(col);
+    u.uEmis.value.copy(col).multiplyScalar(lit || chosen ? 1.3 : 0.55);
+    u.uOpacity.value = dim ? 0.25 : 1;
+    m.depthWrite = !dim;
+    const h = n._halo.material.uniforms;
+    h.uCol.value.copy(chosen ? K.white : col);
+    h.uOpacity.value = dim ? 0.08 : lit || chosen ? 0.8 : 0.45;
+}
+
+// the cloud: a soft haze over the busiest cores, in their hue. It hangs in the
+// scene, not on its core, so it does not breathe with it.
+function mapHaze() {
+    const K = MAP.kit, scene = MAP.graph.scene();
+    for (const h of MAP.hazes || []) { scene.remove(h); h.material.dispose(); }
+    MAP.hazes = [];
+    MAP.hazeFor = MAP.data;
+    const big = MAP.data.nodes.filter(n => n.kind === 'core' && n._col).sort((a, b) => (b.evidence || 1) - (a.evidence || 1)).slice(0, 14);
+    for (const n of big) {
+        const h = new K.Mesh(K.square, K.glow(n.verbatim ? K.cream : n._col, 0.16, K.haze));
+        const r = 46 + Math.random() * 38;
+        h.scale.set(r, r * 0.8, 1);
+        h.position.set(n.x, n.y, n.z);
+        h.raycast = () => {};
+        scene.add(h);
+        MAP.hazes.push(h);
+    }
 }
 
 function mapLinkOn(l) { return !MAP.hoodLinks || MAP.hoodLinks.has(l); }
@@ -811,7 +993,6 @@ function mapBuild() {
     c.screenSpacePanning = true;
     mapDragWire(el, g);
     mapBreathe();
-    mapGlints(g);
     el.addEventListener('pointerdown', () => { if (MAP.rotate) { MAP.rotate = false; c.autoRotate = false; $('map-rotate').checked = false; } });
     new ResizeObserver(() => { if (el.clientWidth) g.width(el.clientWidth).height(el.clientHeight); }).observe(el);
     MAP.graph = g;
@@ -863,75 +1044,38 @@ function mapDragWire(el, g) {
     el.addEventListener('pointercancel', drop, true);
 }
 
-// The memories' own glints: every core and satellite throws four thin rays
-// that grow and fade on its own clock, the way the stars behind them do
-// (24 Oct 2026: "core stars and satellites don't star twinkle"). Drawn on a
-// canvas over the scene from where each lands on screen, so nothing in the
-// 3D library changes; a star dimmed by a selection or a search stays quiet.
-function mapGlints(g) {
-    const c = document.createElement('canvas');
-    c.className = 'map-glint';
-    $('map-section').insertBefore(c, $('map-canvas').nextSibling);
-    const x = c.getContext('2d'), V3 = g.camera().position.constructor, v = new V3();
-    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.5 : 1;
-    let last = 0;
-    const tick = (now) => {
-        requestAnimationFrame(tick);
-        if (state.tab !== 'map' || document.hidden || now - last < 33 || !MAP.data) return;
-        last = now;
-        if (!MAP.twinkle) { if (c.width) { c.width = 0; } return; }
-        const dpr = Math.min(window.devicePixelRatio || 1, 2), w = c.clientWidth, h = c.clientHeight;
-        if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
-        x.setTransform(dpr, 0, 0, dpr, 0, 0);
-        x.clearRect(0, 0, w, h);
-        const cam = g.camera(), t = now / 1000, half = Math.tan((cam.fov * Math.PI / 180) / 2);
-        x.lineCap = 'round';
-        for (const n of MAP.data.nodes) {
-            if (n.x === undefined || (!MAP.sats && n.kind !== 'core') || n.was_core) continue;
-            if ((MAP.hood && !MAP.hood.has(n.id)) || (MAP.lit && !MAP.lit.has(n.id))) continue;
-            if (n.tw === undefined) { n.tw = Math.random() * 6.283; n.tws = 0.7 + Math.random() * 1.6; }
-            if (n.gl === undefined) n.gl = n.kind === 'core' ? 0.55 + Math.random() * 0.45 : (Math.random() < 0.35 ? 0.6 : 0);
-            if (!n.gl) continue;
-            v.set(n.x, n.y, n.z);
-            const dist = v.distanceTo(cam.position);
-            v.project(cam);
-            if (v.z > 1 || v.x < -1.1 || v.x > 1.1 || v.y < -1.1 || v.y > 1.1) continue;
-            const k = 0.5 + 0.5 * Math.sin(t * n.tws * calm + n.tw), bright = k * k * n.gl;
-            if (bright < 0.08) continue;
-            const r = Math.cbrt(mapNodeVal(n)) * 3 / (dist * half) * (h / 2);
-            const len = r * (1.4 + 3.2 * bright * calm);
-            const sx = (v.x + 1) / 2 * w, sy = (1 - v.y) / 2 * h;
-            x.strokeStyle = MAP.lit && MAP.lit.has(n.id) ? 'rgba(255,214,110,1)' : (n.verbatim ? 'rgba(255,243,196,1)' : hslRgba(n.hue, 90, 82, 1));
-            x.globalAlpha = Math.min(0.85, bright * 0.9);
-            x.lineWidth = Math.max(0.6, Math.min(1.6, r * 0.12));
-            x.beginPath();
-            x.moveTo(sx - len, sy); x.lineTo(sx + len, sy);
-            x.moveTo(sx, sy - len); x.lineTo(sx, sy + len);
-            x.stroke();
-        }
-        x.globalAlpha = 1;
-    };
-    requestAnimationFrame(tick);
-}
+// The memories' own glints are gone (29 Nov 2026). From 24 Oct every core and
+// satellite threw four thin rays that grew and faded, the way the far stars
+// do, drawn on a canvas over the scene. Once a core had its halo (the
+// Callosum's look, 26 Nov) the rays were one light too many, and being drawn
+// over the scene and not in it they did not always ride with their star.
+// The halo reads better without the + rays, so the memories lost theirs; the
+// far stars keep their rays (twinkleStars).
 
 // The memories twinkle too: every core and satellite swells and settles on
-// its own clock, a little, the way the stars behind them do. Scale only - the
-// library shares one material between nodes of a colour, so brightness would
-// pulse a whole neighbourhood at once.
+// its own clock, a little, the way the stars behind them do: a core by nine
+// parts in a hundred and a satellite by twenty, as in the Callosum's sky.
+// The same tick puts the Callosum's look on once the library has drawn its
+// first sphere (mapKit), and hangs the haze.
 function mapBreathe() {
     const calm = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.5 : 1;
     let last = 0;
     const tick = (now) => {
         requestAnimationFrame(tick);
-        if (state.tab !== 'map' || document.hidden || now - last < 33 || !MAP.data) return;
+        if (state.tab !== 'map' || document.hidden || now - last < 33 || !MAP.data || !MAP.graph) return;
         last = now;
+        if (!MAP.kit) {
+            if (mapKit()) MAP.graph.nodeThreeObject(mapStar);
+            if (MAP.kit !== false) return;
+        }
+        if (MAP.kit && MAP.hazeFor !== MAP.data && MAP.data.nodes.some(n => n._col)) mapHaze();
         const t = now / 1000;
         for (const n of MAP.data.nodes) {
             const o = n.__threeObj;
             if (!o) continue;
             if (!MAP.twinkle) { o.scale.setScalar(1); continue; }
             if (n.tw === undefined) { n.tw = Math.random() * 6.283; n.tws = 0.7 + Math.random() * 1.6; }
-            const amp = (n.kind === 'core' ? 0.07 : 0.16) * calm;
+            const amp = (n.kind === 'core' ? 0.09 : 0.2) * calm;
             o.scale.setScalar(1 + amp * Math.sin(t * n.tws * calm + n.tw));
         }
     };
@@ -943,6 +1087,10 @@ function mapRefresh() {
     if (!g) return;
     g.nodeColor(g.nodeColor()).linkColor(g.linkColor()).linkWidth(g.linkWidth())
      .nodeVisibility(g.nodeVisibility()).linkVisibility(g.linkVisibility());
+    // the stars are our own objects now (mapStar), so the library's colours do
+    // not reach them: dress each for what is chosen and what is lit
+    if (MAP.kit && MAP.data) for (const n of MAP.data.nodes) mapDress(n);
+    for (const h of MAP.hazes || []) h.visible = !MAP.hood && !MAP.lit;
 }
 
 function mapSelect(id) {

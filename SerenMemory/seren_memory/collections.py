@@ -1032,7 +1032,8 @@ class MemoryStore(DraftMixin):
                        include_long: bool = True, include_superseded: bool = False,
                        include_satellites: bool = False,
                        exclude_ids: Optional[list[str]] = None,
-                       query: Optional[str] = None) -> list[dict[str, Any]]:
+                       query: Optional[str] = None,
+                       order: str = "count") -> list[dict[str, Any]]:
         """Retrieve entries TAGGED with any of `topics`, by exact tag match -
         the ASSOCIATION edge, not vector similarity. The read-side use of the
         topic tags the consolidator already clusters on: it surfaces an entry
@@ -1067,13 +1068,26 @@ class MemoryStore(DraftMixin):
         carry the tag. The tags still decide WHO is in (this stays an
         association, never a vector search); the question only orders them.
         The three tiers share one embedder and one unit, so their distances
-        are fair to set side by side here, as two stores' never are. Chad:
-        "memory is 3 vdbs in a trench coat. all using the same style, this is
-        where i think a distance or weighting or something would be a thing,
-        and a tie breaker is the db its from, short, near, long". Each row
+        are fair to set side by side here, as two stores' never are: Memory
+        is three vector stores sharing one embedder, so distance is the
+        weighting, and the tier (short, near, long) breaks a tie. Each row
         then carries raw_distance (cosine, as /search reports it), and rows
-        within a hundredth of each other count as tied. Without a question it
-        is what it was: most shared tags, then newest.
+        within a hundredth of each other count as tied. With a question every
+        row also carries `strength`: its shared tags weighed by how rare each
+        is in this store.
+
+        `order` says how the tagged entries are ranked when there is a question:
+          "count"   most shared tags, then the nearest, then short before near
+                    before long, then the newest. What shipped in 5.8.0, and
+                    the default: a caller that does not ask gets what it got.
+          "rarity"  strength times the entry's nearness to the question, so one
+                    distinctive tag is not outvoted by three that half the
+                    store carries, and a tag on something far off the subject
+                    does not lead. Asked for, never imposed (29 Nov 2026):
+                    through Probe it came out level with "count", so it is a
+                    setting to measure with and not yet a default.
+        Without a question it is what it always was: most shared tags, then
+        newest.
         """
         wanted = {t.strip().lower() for t in topics if t and t.strip()}
         if not wanted:
@@ -1088,10 +1102,10 @@ class MemoryStore(DraftMixin):
             tiers.append(("long", self.long))
 
         out: list[dict[str, Any]] = []
+        carried: dict[str, int] = {}        # an asked tag -> how many entries here carry it
+        population = 0
         for tier, col in tiers:
             for row in _zip_get(col.get(include=["documents", "metadatas"]), None):
-                if row["id"] in exclude:
-                    continue
                 meta = row["metadata"]
                 # Same tier filters as /search: skip superseded long-term
                 # (unless asked) and completed near-term (history, not active).
@@ -1102,7 +1116,10 @@ class MemoryStore(DraftMixin):
                 if tier == "near" and meta.get("completed"):
                     continue
                 overlap = wanted & set(_split_topics(meta.get("topic")))
-                if not overlap:
+                population += 1
+                for t in overlap:
+                    carried[t] = carried.get(t, 0) + 1
+                if row["id"] in exclude or not overlap:
                     continue
                 out.append({
                     "id": row["id"],
@@ -1163,10 +1180,35 @@ class MemoryStore(DraftMixin):
                 v = vecs.get(r["id"])
                 r["raw_distance"] = round(_cosine_dist(q_vec, v), 6) if v is not None else None
 
+        # A shared tag counts by how RARE it is here (26 Nov 2026). By the bare
+        # count, three tags that half the store carries ("design", "home",
+        # "roadmap") outvoted the one tag the question was about ("chess"). A tag
+        # on one entry in a thousand is worth about seven; one on half of them,
+        # about one. Each store weighs by its own population, like everything
+        # else it is held to. `overlap` still says how many matched.
+        #
+        # And that weight is MULTIPLIED by how near the entry sits to the
+        # question (cosine similarity), not sorted ahead of it. Rarity first was
+        # tried the same day on a real memory and was no better than the count:
+        # whichever tags added up highest took every seat however far off they
+        # sat (a question about the night the kitchen was finished led with three
+        # notes on other projects at 0.82 and worse; multiplied, it led with
+        # three kitchen notes at 0.68). A link has to be specific AND on the subject.
+        for r in out:
+            r["strength"] = round(sum(math.log(1.0 + population / max(1, carried.get(t, 1)))
+                                      for t in r["matched_topics"]), 3)
         rank = {"short": 0, "near": 1, "long": 2}
-        out.sort(key=lambda r: (-r["overlap"],
-                                round(r["raw_distance"], 2) if r.get("raw_distance") is not None else 9.0,
-                                rank.get(r["tier"], 3), -_recency(r)))
+        if order != "rarity":
+            out.sort(key=lambda r: (-r["overlap"],
+                                    round(r["raw_distance"], 2) if r.get("raw_distance") is not None else 9.0,
+                                    rank.get(r["tier"], 3), -_recency(r)))
+            return out[:n]
+
+        def pull(r: dict[str, Any]) -> float:
+            d = r.get("raw_distance")
+            return 0.0 if d is None else round(r["strength"], 1) * round(max(0.0, 1.0 - d), 2)
+
+        out.sort(key=lambda r: (-pull(r), -round(r["strength"], 1), rank.get(r["tier"], 3), -_recency(r)))
         return out[:n]
 
     def counts(self) -> dict[str, int]:

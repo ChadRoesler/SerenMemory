@@ -301,7 +301,10 @@ PCA. The lines are the structure. A satellite has a line to its first core
 (home), a gold bridge with light running along it to every other core it
 supports, and an older wording has a grey line to the core that took its
 place (history). A core's colour comes from where it sits, so a
-neighbourhood reads as one hue. **Meaning** keeps those places;
+neighbourhood reads as one hue. The stars are drawn as the Corpus
+Callosum's sky draws them: a core is a moonlit ball with a soft halo, sized
+by its evidence; a satellite is a small slate ball in its core's hue; a
+haze hangs over the busiest cores. **Meaning** keeps those places;
 **Constellation** lets the links pull each core's episodes around it.
 Clicking a memory flies the camera to it and opens its full text, its cores
 and its episodes. "Light up" highlights every memory that mentions a word.

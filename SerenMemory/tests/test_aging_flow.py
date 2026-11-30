@@ -164,8 +164,8 @@ def test_an_attach_with_no_text_no_rewording_and_no_memory_is_refused(client):
 # ── a satellite on more than one core ─────────────────────────────────────────
 def test_one_episode_can_support_two_cores(client):
     a = _core(client, "The Workbench's projects live in a cabinet.", topic="workbench")
-    c = _core(client, "The Inscryption mod is the first game project.", topic="inscryption")
-    s = _short(client, "The Inscryption project got the first drawer in the cabinet.", age_days=8)
+    c = _core(client, "The chess engine is the first game project.", topic="chess")
+    s = _short(client, "The chess project got the first drawer in the cabinet.", age_days=8)
     did = _submit(client, [{"kind": "attach", "target_core_id": a, "also_target_core_ids": [c],
                             "source_short_ids": [s]}])
     res = _review(client, did, [{"op": 0, "verdict": "approve"}])["results"][0]
@@ -173,7 +173,7 @@ def test_one_episode_can_support_two_cores(client):
     assert res["also_core_ids"] == [c]
     assert [x["id"] for x in _sats(client, a)] == [sat] and [x["id"] for x in _sats(client, c)] == [sat]
     assert _row(client, a)["metadata"]["evidence_count"] == 2 and _row(client, c)["metadata"]["evidence_count"] == 2
-    hits = client.post("/search", json={"query": "Inscryption project got the first drawer in the cabinet",
+    hits = client.post("/search", json={"query": "chess project got the first drawer in the cabinet",
                                         "n_results": 5}).json()["hits"]
     lifted = {h["id"] for h in hits if (h.get("matched_via") or {}).get("id") == sat}
     assert lifted == {a, c}, "the shared episode finds both of its cores"
