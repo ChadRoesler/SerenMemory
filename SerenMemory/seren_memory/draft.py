@@ -1638,13 +1638,23 @@ class DraftMixin:
         core (home), to every other core it supports (bridge), and a core's
         earlier wording to the core that replaced it (history)."""
         import numpy as np
-        from .collections import satellite_parents
-        got = self.long.get(include=["documents", "metadatas", "embeddings"])
+        from .collections import _retrieval_text, satellite_parents
+        try:
+            got = self.long.get(include=["documents", "metadatas", "embeddings"])
+            embs = got.get("embeddings")
+        except Exception:  # noqa: BLE001 - the index is not on disk yet (see _query_brute)
+            got = self.long.get(include=["documents", "metadatas"])
+            embs = None
         ids = list(got.get("ids") or [])
         if not ids:
             return {"nodes": [], "links": [], "counts": {"cores": 0, "satellites": 0, "bridges": 0}}
         docs, metas = got.get("documents") or [], got.get("metadatas") or []
-        x = np.asarray(got.get("embeddings"), dtype=float)
+        if embs is None or len(embs) != len(ids):
+            # Unreadable for a moment after a write: place every entry by the key
+            # every write embeds, so the map answers instead of a 500.
+            embs = self.long._embedding_function([_retrieval_text(d or "", (m or {}).get("topic"))
+                                                  for d, m in zip(docs, metas)])
+        x = np.asarray(embs, dtype=float)
         x = x - x.mean(axis=0)
         if len(ids) >= 3:
             _, _, vt = np.linalg.svd(x, full_matrices=False)

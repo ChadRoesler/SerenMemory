@@ -50,6 +50,7 @@ from .config import MemoryConfig
 
 _log = logging.getLogger("seren_memory.store")
 from .draft import DraftMixin
+from .tag_names import same_tag
 from .models.schemas import (
     DraftStatus,
     OpStatus,
@@ -641,12 +642,29 @@ class MemoryStore(DraftMixin):
         The stored vector rides along so nothing is re-embedded; the document
         is untouched. Not atomic - a crash between the two calls loses the
         entry - which is why the merge path is used whenever nothing needs
-        removing."""
-        got = col.get(ids=[entry_id], include=["documents", "metadatas", "embeddings"])
+        removing.
+
+        The stored vector can be unreadable for a moment after a write (chroma
+        1.x: "Error creating hnsw segment reader: Nothing found on disk", the
+        same window _query_brute answers in). Then the vector is made again
+        from the key every write embeds (_retrieval_text), never the bare
+        document: without this a release of a verbatim mark or of an orbit
+        answered 500 at random, a few times in a few hundred (30 Nov 2026)."""
+        try:
+            got = col.get(ids=[entry_id], include=["documents", "metadatas", "embeddings"])
+            embs = got.get("embeddings")
+        except Exception:  # noqa: BLE001 - the index is not on disk yet
+            got = col.get(ids=[entry_id], include=["documents", "metadatas"])
+            embs = None
         if not got.get("ids"):
             return False
-        embs = got.get("embeddings")
         vec = [float(x) for x in embs[0]] if embs is not None and len(embs) else None
+        if vec is None:
+            try:
+                key = _retrieval_text(got["documents"][0] or "", meta.get("topic"))
+                vec = [float(x) for x in col._embedding_function([key])[0]]
+            except Exception:  # noqa: BLE001 - no embedder: chroma embeds the document, as before
+                vec = None
         clean = _clean_meta(meta)
         col.delete(ids=[entry_id])
         kw: dict[str, Any] = {"ids": [entry_id], "documents": [got["documents"][0]]}
@@ -1033,9 +1051,10 @@ class MemoryStore(DraftMixin):
                        include_satellites: bool = False,
                        exclude_ids: Optional[list[str]] = None,
                        query: Optional[str] = None,
-                       order: str = "count") -> list[dict[str, Any]]:
-        """Retrieve entries TAGGED with any of `topics`, by exact tag match -
-        the ASSOCIATION edge, not vector similarity. The read-side use of the
+                       order: str = "count",
+                       spelling: str = "tolerant") -> list[dict[str, Any]]:
+        """Retrieve entries TAGGED with any of `topics`, by tag match - the
+        ASSOCIATION edge, not vector similarity. The read-side use of the
         topic tags the consolidator already clusters on: it surfaces an entry
         that shares a topic with what you're asking about even when its WORDING
         (e.g. a scar phrased in failure-language) put it far away in vector
@@ -1088,10 +1107,23 @@ class MemoryStore(DraftMixin):
                     setting to measure with and not yet a default.
         Without a question it is what it always was: most shared tags, then
         newest.
+
+        `spelling` says what counts as carrying a tag (30 Nov 2026):
+          "tolerant"  the default: the tag itself, or the same name spelled
+                      another way ("licence" / "license", "satellite" /
+                      "satallite", a plural), by the rule the Corpus Callosum
+                      uses to say two names agree (tag_names.same_tag). Two
+                      names that belong together stay two ("server" /
+                      "service"). A slip counts as a match everywhere a match
+                      counts (overlap, rarity), and the row says what it
+                      matched in `matched_as` (asked tag -> the tag it carries).
+          "exact"     the tag itself, case-insensitive: what shipped through
+                      5.8.
         """
         wanted = {t.strip().lower() for t in topics if t and t.strip()}
         if not wanted:
             return []
+        tolerant = spelling != "exact"
         exclude = set(exclude_ids or ())
         tiers = []
         if include_short:
@@ -1115,20 +1147,31 @@ class MemoryStore(DraftMixin):
                     continue
                 if tier == "near" and meta.get("completed"):
                     continue
-                overlap = wanted & set(_split_topics(meta.get("topic")))
+                carries = set(_split_topics(meta.get("topic")))
+                overlap = wanted & carries
+                slips: dict[str, str] = {}
+                if tolerant and carries:
+                    for w in wanted - overlap:
+                        alike = sorted(t for t in carries if same_tag(w, t))
+                        if alike:
+                            slips[w] = alike[0]
+                    overlap |= set(slips)
                 population += 1
                 for t in overlap:
                     carried[t] = carried.get(t, 0) + 1
                 if row["id"] in exclude or not overlap:
                     continue
-                out.append({
+                hit = {
                     "id": row["id"],
                     "content": row["content"],
                     "metadata": meta,
                     "tier": tier,
                     "matched_topics": sorted(overlap),
                     "overlap": len(overlap),
-                })
+                }
+                if slips:
+                    hit["matched_as"] = dict(sorted(slips.items()))
+                out.append(hit)
 
         # Strongest association first (most shared tags), then most recent.
         def _recency(r: dict[str, Any]) -> float:

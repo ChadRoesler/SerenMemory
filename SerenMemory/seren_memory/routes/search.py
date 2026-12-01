@@ -340,8 +340,8 @@ def _attach_surroundings(store, hits: list[SearchHit], *, inline: bool, recent: 
 @router.post("/by_topic")
 async def by_topic(request: Request,
                    req: TopicSearchRequest = Body(...)) -> TopicSearchResponse:
-    """Association recall - entries TAGGED with any of `topics`, by EXACT tag
-    match, NOT vector similarity (see MemoryStore.query_by_topic). The read-side
+    """Association recall - entries TAGGED with any of `topics` (a tag spelled
+    another way counts unless `spelling` is "exact"), NOT vector similarity (see MemoryStore.query_by_topic). The read-side
     of the topic tags the consolidator clusters on: it surfaces an entry that
     shares a topic with the query even when its wording put it far away in
     vector space - the association edge /search misses (the scar phrased in
@@ -361,10 +361,12 @@ async def by_topic(request: Request,
         exclude_ids=req.exclude_ids,
         query=req.query,
         order=req.order,
+        spelling=req.spelling,
     )
     hits = [TopicHit(
         tier=r["tier"], content=r["content"], topic=r["metadata"].get("topic"),
-        matched_topics=r["matched_topics"], overlap=r["overlap"], raw_distance=r.get("raw_distance"), strength=r.get("strength"),
+        matched_topics=r["matched_topics"], overlap=r["overlap"], matched_as=r.get("matched_as"),
+        raw_distance=r.get("raw_distance"), strength=r.get("strength"),
         id=r["id"], metadata=r["metadata"],
     ) for r in rows]
     return TopicSearchResponse(topics=req.topics, hits=hits, searched_tiers=searched)

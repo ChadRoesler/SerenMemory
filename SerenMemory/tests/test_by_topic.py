@@ -241,3 +241,47 @@ def test_by_rarity_nearness_can_overrule_the_rarer_tag(client):
     assert by[off_subject]["strength"] > by[on_subject]["strength"], "the paperwork tag is the rarer one"
     assert _ids(asked)[0] == on_subject, "and the kitchen note still leads: it is the one the question is about"
     assert _ids(asked).index(off_subject) > 0
+
+
+# -- one name spelled two ways (spelling, 30 Nov 2026) --------------------------
+def test_a_tag_spelled_another_way_is_the_same_tag(client):
+    lic = _add_short(client, "why the project moved to a copyleft licence", "license")
+    sat = _add_short(client, "the episodes riding under a core", "satallite")
+    other = _add_short(client, "an unrelated note", "garden")
+    got = _by_topic(client, ["licence"])
+    assert _ids(got) == [lic], "licence asks, license answers"
+    assert got["hits"][0]["matched_topics"] == ["licence"] and got["hits"][0]["matched_as"] == {"licence": "license"}
+    assert _ids(_by_topic(client, ["satellite"])) == [sat], "a slip in the stored tag"
+    lic2 = _add_short(client, "the same question, tagged the other way", "licence")
+    assert set(_ids(_by_topic(client, ["license"]))) == {lic, lic2}, "and the other way round"
+    hit = next(h for h in _by_topic(client, ["license"])["hits"] if h["id"] == lic)
+    assert hit["matched_as"] is None, "an exact match says nothing extra"
+    assert other not in _ids(_by_topic(client, ["licence", "satellite"]))
+
+
+def test_two_names_that_belong_together_stay_two(client):
+    _add_short(client, "the box the services run on", "server")
+    assert _by_topic(client, ["service"])["hits"] == [], "server is not service"
+    _add_short(client, "a note about the stores", "store")
+    assert _by_topic(client, ["stone"])["hits"] == [], "a short word must match exactly"
+    _add_short(client, "the facts store", "seren-loci")
+    assert _by_topic(client, ["seren-lodi"])["hits"] == [], "a slip in a short word of a longer tag"
+    plural = _add_short(client, "two tallies kept side by side", "names-tallys")
+    assert _ids(_by_topic(client, ["names tally"])) == [plural], "same words, a plural, the punctuation aside"
+
+
+def test_exact_spelling_is_what_shipped(client):
+    lic = _add_short(client, "why the project moved to a copyleft licence", "license")
+    assert _by_topic(client, ["licence"], spelling="exact")["hits"] == []
+    assert _ids(_by_topic(client, ["license"], spelling="exact")) == [lic]
+    assert _by_topic(client, ["LICENSE"], spelling="exact")["hits"][0]["matched_as"] is None, "case still never mattered"
+
+
+def test_a_slip_counts_like_a_match_for_the_overlap_and_the_rarity(client):
+    both = _add_short(client, "the copyleft licence and its satellites", "license, satellite")
+    one = _add_short(client, "only the licence", "licence")
+    got = _by_topic(client, ["licence", "satallite"], n_results=50)
+    assert _ids(got) == [both, one], "two names matched, one through each slip, beat one"
+    assert got["hits"][0]["overlap"] == 2 and got["hits"][0]["matched_as"] == {"licence": "license", "satallite": "satellite"}
+    asked = _by_topic(client, ["licence"], n_results=50, query="the licence", order="rarity")
+    assert {h["id"] for h in asked["hits"]} == {both, one} and all(h["strength"] > 0 for h in asked["hits"])

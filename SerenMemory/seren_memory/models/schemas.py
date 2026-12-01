@@ -355,14 +355,15 @@ class SearchResponse(BaseModel):
 
 # -------------------------------------------------------------------------
 #  Topic recall - the ASSOCIATION edge. Retrieve entries TAGGED with a topic,
-#  by exact tag match, NOT vector similarity. Surfaces the entry that shares a
+#  by tag match (a name spelled two ways counts), NOT vector similarity. Surfaces the entry that shares a
 #  topic with what you're asking about even when its wording put it far away in
 #  vector space (the scar phrased in failure-language). See
 #  MemoryStore.query_by_topic.
 # -------------------------------------------------------------------------
 class TopicSearchRequest(BaseModel):
     topics: list[str] = Field(
-        ..., description="Tags to match (any-of). Exact tag match, case-insensitive.")
+        ..., description="Tags to match (any-of), case-insensitive. A tag spelled another "
+                         "way counts unless spelling is \"exact\".")
     n_results: int = Field(default=5, ge=1, le=50)
     include_short: bool = True
     include_near: bool = True
@@ -381,6 +382,10 @@ class TopicSearchRequest(BaseModel):
     # shared tags, then nearest: what shipped) or "rarity" (the tags weighed by
     # how rare each is, times nearness). Anything else reads as "count".
     order: str = "count"
+    # What counts as carrying a tag: "tolerant" (the tag, or the same name spelled
+    # another way: licence / license, a plural; see seren_memory.tag_names) or
+    # "exact" (the tag itself, what shipped through 5.8). Anything else is tolerant.
+    spelling: str = "tolerant"
 
 
 class TopicHit(BaseModel):
@@ -389,6 +394,7 @@ class TopicHit(BaseModel):
     topic: Optional[str]
     matched_topics: list[str]      # which requested tags this entry carries
     overlap: int                   # how many requested tags matched (association strength)
+    matched_as: Optional[dict[str, str]] = None   # a requested tag -> the tag it carries, when spelled another way
     raw_distance: Optional[float] = None   # cosine distance to the question, when one was given
     strength: Optional[float] = None       # the matched tags weighed by how rare each is here, when a question was given
     id: str

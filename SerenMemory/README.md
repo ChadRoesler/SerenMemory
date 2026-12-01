@@ -583,7 +583,7 @@ Run by SerenHippocampus, not by this process:
 
 | Test file | What it covers |
 |-----------|----------------|
-| `tests/test_search.py`, `test_by_topic.py` | Unified recall and the association edge (exact topic-tag match) |
+| `tests/test_search.py`, `test_by_topic.py` | Unified recall and the association edge (topic-tag match; one name spelled two ways is one tag unless `spelling: "exact"`) |
 | `tests/test_drafts.py`, `test_brief.py` | The hippocampus's drafts: per-operation review, satellites, supersession, the purge cascade, the close, the `/dockets` alias; briefs |
 | `tests/test_store_hygiene.py` | The chroma boundary: cosine everywhere, crash-safe rebuilds, distilled re-embed on migration, metadata keys that can be removed |
 | `tests/test_embedder.py` | The embedder stamp, the boot guard, migration and its restore |
