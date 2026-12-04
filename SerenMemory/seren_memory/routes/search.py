@@ -28,6 +28,14 @@ question about the past.
 
 The shape - relevance first, nudged towards working memory and towards what
 has been confirmed - is the point; the numbers are ranking.py's.
+
+THE WORD LANE (3 Dec 2026, seren_memory.words; off unless storage.words_weight
+is set). With it on, each tier is also asked which of its rows have words of
+the question. The best of those the vector search did not return are fetched
+WITH THEIR TRUE DISTANCES, so every row below still has a real distance, and a
+row's score fuses the two lanes (ranking.relevance). A satellite found by its
+words vouches for its core as one found by its meaning does: the core takes
+whichever way to it is the more relevant.
 """
 from __future__ import annotations
 
@@ -56,6 +64,27 @@ log = logging.getLogger("seren_memory.search")
 # hangs without lifting cost nothing. HISTORY_LIFTS is the harness's A/B
 # switch for the old behaviour, not a setting.
 HISTORY_LIFTS = False
+
+
+def _nearer(distance: float, word: Optional[float], prev: Optional[dict]) -> bool:
+    """Whether a row found now is a better way to a core than the one kept.
+    The nearer one; and with the word lane on, the more relevant one, since a
+    row can be the way to a core by its words."""
+    if prev is None:
+        return True
+    if not ranking.words_on():
+        return distance < prev["raw_distance"]
+    return ranking.relevance(distance, word) > ranking.relevance(prev["raw_distance"], prev.get("word_score"))
+
+
+def _way(hit: dict, tier: str, created_at, word: Optional[float]) -> dict:
+    """The row a core was found through, as a hit carries it (matched_via).
+    word_score is there only when the row matched on the words."""
+    out = {"id": hit["id"], "content": hit["content"], "tier": tier,
+           "created_at": created_at, "raw_distance": round(hit["distance"], 6)}
+    if word:
+        out["word_score"] = round(word, 4)
+    return out
 
 
 def _broken_pull(meta: dict) -> bool:
@@ -112,8 +141,23 @@ async def search(request: Request, req: SearchRequest = Body(...)) -> SearchResp
             log.warning("search: the %s tier failed and was left out: %s: %s", tier, type(e).__name__, e)
             continue
 
+        # THE WORD LANE (module docstring). Nothing is read while it is off.
+        word: dict[str, float] = {}
+        if ranking.words_on():
+            try:
+                word = store.word_scores(tier, req.query)
+                have = {h["id"] for h in raw}
+                more = [i for i, _s in sorted(word.items(), key=lambda kv: (-kv[1], kv[0])) if i not in have][:fetch_n]
+                if more:
+                    raw = raw + store.query_ids(tier, req.query, more)
+            except Exception as e:  # noqa: BLE001 - the word lane never fails a search
+                log.warning("search: the word lane failed on the %s tier and was left out: %s: %s",
+                            tier, type(e).__name__, e)
+                word = {}
+
         for hit in raw:
             meta = hit["metadata"]
+            w = word.get(hit["id"])
 
             # Long-term filtering: satellites are the surroundings, not the
             # answer, and superseded cores are history - both off unless asked.
@@ -129,10 +173,8 @@ async def search(request: Request, req: SearchRequest = Body(...)) -> SearchResp
                 if _broken_pull(meta):                      # history hangs on the core and never lifts it
                     continue
                 for cid in satellite_parents(meta):          # a shared episode finds each of its cores
-                    prev = via.get(cid)
-                    if prev is None or hit["distance"] < prev["raw_distance"]:
-                        via[cid] = {"id": hit["id"], "content": hit["content"], "tier": "long",
-                                    "created_at": meta.get("created_at"), "raw_distance": round(hit["distance"], 6)}
+                    if _nearer(hit["distance"], w, via.get(cid)):
+                        via[cid] = _way(hit, "long", meta.get("created_at"), w)
                 continue
             if tier == "long" and not req.include_superseded:
                 if meta.get("superseded_by"):
@@ -152,17 +194,15 @@ async def search(request: Request, req: SearchRequest = Body(...)) -> SearchResp
             # The short itself is still its own hit, below.
             if tier == "short":
                 for cid, _ in store.orbit_of(meta):
-                    prev = via.get(cid)
-                    if prev is None or hit["distance"] < prev["raw_distance"]:
-                        via[cid] = {"id": hit["id"], "content": hit["content"], "tier": "short",
-                                    "created_at": meta.get("ts"), "raw_distance": round(hit["distance"], 6)}
+                    if _nearer(hit["distance"], w, via.get(cid)):
+                        via[cid] = _way(hit, "short", meta.get("ts"), w)
 
             distance = hit["distance"]
             all_hits.append(SearchHit(
                 tier=tier,
                 content=hit["content"],
                 topic=meta.get("topic"),
-                score=ranking.score(tier, distance, meta, strength_extra.get(hit["id"])),
+                score=ranking.score(tier, distance, meta, strength_extra.get(hit["id"]), words=w),
                 raw_distance=round(distance, 6),
                 id=hit["id"],
                 metadata=meta,
@@ -193,8 +233,8 @@ async def search(request: Request, req: SearchRequest = Body(...)) -> SearchResp
     )
 
 
-def _long_score(distance: float, meta: dict, extra: Optional[dict] = None) -> float:
-    return ranking.score("long", distance, meta, extra)
+def _long_score(distance: float, meta: dict, extra: Optional[dict] = None, words: Optional[float] = None) -> float:
+    return ranking.score("long", distance, meta, extra, words=words)
 
 
 def _strength_counts(store) -> dict[str, dict]:
@@ -227,7 +267,12 @@ def _lift_cores_by_satellite(store, all_hits: list[SearchHit], via: dict[str, di
     for cid, sat in via.items():
         h = present.get(cid)
         if h is not None:
-            if sat["raw_distance"] < h.raw_distance:
+            if ranking.words_on():
+                # found itself AND through an episode: whichever way scores higher
+                through = _long_score(sat["raw_distance"], h.metadata, strength_extra.get(cid), sat.get("word_score"))
+                if through > h.score:
+                    h.raw_distance, h.score, h.matched_via = sat["raw_distance"], through, sat
+            elif sat["raw_distance"] < h.raw_distance:
                 h.raw_distance = sat["raw_distance"]
                 h.score = _long_score(sat["raw_distance"], h.metadata, strength_extra.get(cid))
                 h.matched_via = sat
@@ -242,7 +287,8 @@ def _lift_cores_by_satellite(store, all_hits: list[SearchHit], via: dict[str, di
             continue
         all_hits.append(SearchHit(
             tier="long", content=row.get("content") or "", topic=meta.get("topic"),
-            score=_long_score(sat["raw_distance"], meta, strength_extra.get(cid)), raw_distance=sat["raw_distance"],
+            score=_long_score(sat["raw_distance"], meta, strength_extra.get(cid), sat.get("word_score")),
+            raw_distance=sat["raw_distance"],
             id=cid, metadata=meta, matched_via=sat))
 
 

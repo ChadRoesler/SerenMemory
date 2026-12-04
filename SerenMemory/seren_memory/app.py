@@ -156,6 +156,11 @@ def create_app(config: MemoryConfig | None = None, embedding_function=None,
         store = MemoryStore(cfg, embedding_function=embedding_function,
                             _allow_reset=_allow_store_reset, eidetic=eidetic_store(cfg))
         app.state.store = store
+        # The word lane (seren_memory.words): the store's config says whether
+        # it is on, every time a store is served; a mode it does not know stops
+        # the start with the reason.
+        from . import ranking as _ranking
+        _ranking.configure(words={"weight": cfg.storage.words_weight, "mode": cfg.storage.words_mode})
         # A restore leaves the tombstones it must replay; nothing pending is
         # the usual case and costs one missing-file check.
         from .restore import replay_tombstones

@@ -51,6 +51,7 @@ from .config import MemoryConfig
 _log = logging.getLogger("seren_memory.store")
 from .draft import DraftMixin
 from .tag_names import same_tag
+from .words import Watched, WordLane
 from .models.schemas import (
     DraftStatus,
     OpStatus,
@@ -200,10 +201,15 @@ class MemoryStore(DraftMixin):
                     name, metadata=dict(COLLECTION_METADATA), **ef_kwargs)
             return col
 
-        # get_or_create so first boot just works.
-        self.short = _open(s.short_collection)
-        self.near = _open(s.near_collection)
-        self.long = _open(s.long_collection)
+        # get_or_create so first boot just works. Each tier is handed out
+        # behind Watched (seren_memory.words): every call goes straight to the
+        # collection, and one that writes marks that tier's words stale, so the
+        # word lane reads them again the next time it is asked. Nothing is read
+        # until a search asks for words, which none does while the lane is off.
+        self.words = WordLane(self._tier_rows)
+        self.short = Watched(_open(s.short_collection), lambda: self.words.changed("short"))
+        self.near = Watched(_open(s.near_collection), lambda: self.words.changed("near"))
+        self.long = Watched(_open(s.long_collection), lambda: self.words.changed("long"))
         self.briefs = _open(s.brief_collection)
         # Pruned safety net - aged-out short-term entries land here for a
         # configurable window before true deletion. Insurance against a
@@ -922,6 +928,44 @@ class MemoryStore(DraftMixin):
     # ------------------------------------------------------------------
     #  Query - used by the unified search route
     # ------------------------------------------------------------------
+    def _tier_rows(self, tier: str) -> list[tuple[str, str]]:
+        """Every row of a tier as (id, text), for the word lane. Documents are
+        plain SQLite: readable whether or not the vector index is on disk."""
+        col = {"short": self.short, "near": self.near, "long": self.long}[tier]
+        got = col.get(include=["documents"])
+        return list(zip(got.get("ids") or [], got.get("documents") or []))
+
+    def word_scores(self, tier: str, query_text: str) -> dict[str, float]:
+        """{row id: word score} for the rows of a tier that have a word of the
+        question (seren_memory.words)."""
+        return self.words.scores(tier, query_text)
+
+    def query_ids(self, collection_name: str, query_text: str, ids: list[str]) -> list[dict[str, Any]]:
+        """The rows `query` would hand back, for THESE ids only: each with its
+        true distance to the question. The word lane finds rows the vector
+        search did not return; this is how they get the distance everything
+        after a search reads. Falls back to the whole tier by brute force, as
+        `query` does, when the index cannot answer."""
+        col = {"short": self.short, "near": self.near, "long": self.long}.get(collection_name)
+        if col is None:
+            raise ValueError(f"unknown collection '{collection_name}'")
+        want = list(dict.fromkeys(ids))
+        if not want:
+            return []
+        try:
+            res = col.query(query_texts=[query_text], ids=want, n_results=len(want),
+                            include=["documents", "metadatas", "distances"])
+            got_ids = res.get("ids", [[]])[0]
+            docs = res.get("documents", [[]])[0]
+            metas = res.get("metadatas", [[]])[0]
+            dists = res.get("distances", [[]])[0]
+            return [{"id": got_ids[i], "content": docs[i],
+                     "metadata": {k: _maybe_json(v) for k, v in (metas[i] or {}).items()},
+                     "distance": float(dists[i])} for i in range(len(got_ids))]
+        except Exception:  # noqa: BLE001 - the index is not on disk yet: `query` says so and answers by brute force
+            keep = set(want)
+            return [h for h in self.query(collection_name, query_text, col.count()) if h["id"] in keep]
+
     def query(self, collection_name: str, query_text: str, n: int) -> list[dict[str, Any]]:
         """Similarity search against one collection. Returns hits with
         distance. collection_name in {short, near, long}.

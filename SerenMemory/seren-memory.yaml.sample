@@ -40,6 +40,12 @@ storage:
   # model needs `pip install seren-memory[st]` (sentence-transformers, and
   # torch with it) - the installer's --st flag.
   embedding_model: null
+  # The word lane: how much a match on the WORDS of a question counts beside a
+  # match on its meaning, 0 to 1. 0 is off (recall ranked on meaning alone).
+  # Worth turning on when the store gets asked in names more than in
+  # sentences (a tool, a file, a date); 0.5 is a fair place to start.
+  words_weight: 0.0
+  words_mode: flat
 
 lifetimes:
   # ShortTerm entries older than this become eligible to age out during

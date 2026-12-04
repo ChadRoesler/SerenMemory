@@ -75,6 +75,16 @@ class StorageConfig(BaseModel):
     # one. None = chroma default.
     embedding_model: Optional[str] = None
 
+    # THE WORD LANE (seren_memory.words). How much a match on the words of a
+    # question counts beside a match on its meaning, 0..1. 0, the default, is
+    # off: recall is ranked on meaning alone, exactly as before. Worth turning
+    # on when the store is asked in names more than in sentences (a tool, a
+    # file, a date): 0.5 is a fair place to start. The names are SerenLoci's
+    # (storage.words_weight, storage.words_mode), so the two stores read
+    # alike. words_mode: "flat", bm25 with no length penalty, the only one.
+    words_weight: float = 0.0
+    words_mode: str = "flat"
+
 
 class LifetimeConfig(BaseModel):
     # ShortTerm entries older than this (seconds) are eligible to age out

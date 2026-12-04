@@ -34,6 +34,11 @@ relevance is never overruled by a tier.
 A core is as near as its nearest satellite (routes.search): the lift hands
 the satellite's distance in here and the same formula scores it.
 
+THE WORD LANE (3 Dec 2026, seren_memory.words; off unless WORDS["weight"] is
+set, which storage.words_weight does). With it on, a row that has words of
+the question is scored on both lanes, fused: see `relevance`. Everything
+after that, the nudges, is unchanged.
+
 The shipped shape until then ("inverse": 1/(1+d) x tier weight x (1 + ln(ev)
 x 0.15)) is kept behind MODE for the side-by-side in Probe's harness
 (TestDatasets/baselines/compare_md.py); it is not a setting a store should
@@ -86,6 +91,41 @@ def strength(meta: Optional[dict[str, Any]], extra: Optional[dict[str, Any]]) ->
             s += STRENGTH["warmth"] * max(0.0, 1.0 - age_days / max(STRENGTH["warm_days"], 1e-9))
     return min(s, STRENGTH["cap"])
 
+# THE WORD LANE (seren_memory.words). weight is how much a match on the words
+# of a question counts beside a match on its meaning, 0..1; 0 is off, and
+# then every score is exactly what it was. The fusion is SerenLoci's, so the
+# two stores answer on one scale: a word score r (flat bm25, on bm25's own
+# scale) becomes a lexical relevance 0.05 + 0.95 * weight * r / (1 + r), and
+# the two lanes are joined by a noisy-OR, 1 - (1 - similarity)(1 - lexical).
+# A row both lanes vouch for scores higher than either says alone; a row far
+# in meaning with a strong match on rare words is no longer invisible.
+WORDS: dict[str, float] = {"weight": 0.0}
+WORDS_MODES = ("flat",)
+
+
+def words_on() -> bool:
+    """Whether the word lane is on, so a caller knows to read the words."""
+    return MODE == "similarity" and WORDS["weight"] > 0
+
+
+def lexical(word_score: float) -> float:
+    """A word score as a relevance, 0..1."""
+    w = max(0.0, min(1.0, WORDS["weight"]))
+    r = max(0.0, float(word_score))
+    return 0.05 + 0.95 * w * r / (1.0 + r)
+
+
+def relevance(distance: float, word_score: Optional[float] = None) -> float:
+    """What the question asked for, before any nudge: the cosine similarity,
+    and for a row that matched on the words (word lane on) the two lanes
+    fused. With the lane off, or no word match, this is the similarity and
+    nothing else."""
+    s = 1.0 - min(max(float(distance), 0.0), 2.0)       # cosine distance is 0..2; similarity 1..-1
+    if word_score is None or word_score <= 0 or not words_on():
+        return s
+    return 1.0 - (1.0 - max(0.0, min(1.0, s))) * (1.0 - lexical(word_score))
+
+
 # inverse mode (the shipped shape, kept for the A/B)
 TIER_WEIGHT: dict[str, float] = {"short": 1.0, "near": 0.9, "long": 0.8}
 EVIDENCE_WEIGHT = 0.15
@@ -98,19 +138,20 @@ def evidence(meta: Optional[dict[str, Any]]) -> float:
 
 
 def score(tier: str, distance: float, meta: Optional[dict[str, Any]] = None,
-          extra: Optional[dict[str, Any]] = None) -> float:
+          extra: Optional[dict[str, Any]] = None, words: Optional[float] = None) -> float:
     """The score of one hit: `tier` in short / near / long, `distance` the
     cosine distance chroma (or the brute-force fallback) gave, `meta` the
     entry's metadata (evidence_count and last_confirmed are read for the
     long tier), `extra` what the caller counted for a core when strength is
-    on (satellites, orbiting, now)."""
+    on (satellites, orbiting, now), `words` the row's word score for the
+    question when it matched on the words and the word lane is on."""
     d = max(float(distance), 0.0)
     if MODE == "inverse":
         s = (1.0 / (1.0 + d)) * TIER_WEIGHT.get(tier, 1.0)
         if tier == "long":
             s *= 1.0 + math.log(evidence(meta)) * EVIDENCE_WEIGHT
         return round(s, 6)
-    s = 1.0 - min(d, 2.0)                               # cosine distance is 0..2; similarity 1..-1
+    s = relevance(d, words)
     s += TIER_BONUS.get(tier, 0.0)
     if tier == "long":
         s += math.log(evidence(meta)) * EVIDENCE_BONUS
@@ -120,14 +161,15 @@ def score(tier: str, distance: float, meta: Optional[dict[str, Any]] = None,
 
 def settings() -> dict[str, Any]:
     return {"mode": MODE, "tier_bonus": dict(TIER_BONUS), "evidence_bonus": EVIDENCE_BONUS,
-            "strength": dict(STRENGTH),
+            "strength": dict(STRENGTH), "words": {**WORDS, "mode": "flat"},
             "tier_weight": dict(TIER_WEIGHT), "evidence_weight": EVIDENCE_WEIGHT}
 
 
 def configure(*, mode: Optional[str] = None, tier_bonus: Optional[dict[str, float]] = None,
               evidence_bonus: Optional[float] = None, tier_weight: Optional[dict[str, float]] = None,
               evidence_weight: Optional[float] = None,
-              strength: Optional[dict[str, float]] = None) -> dict[str, Any]:
+              strength: Optional[dict[str, float]] = None,
+              words: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Change the shape in-process, for an experiment (the harness) or a
     test. Returns the settings now in force."""
     global MODE, EVIDENCE_BONUS, EVIDENCE_WEIGHT
@@ -148,4 +190,15 @@ def configure(*, mode: Optional[str] = None, tier_bonus: Optional[dict[str, floa
         if unknown:
             raise ValueError(f"unknown strength term(s): {', '.join(sorted(unknown))}")
         STRENGTH.update({k: float(v) for k, v in strength.items()})
+    if words:
+        unknown = set(words) - {"weight", "mode"}
+        if unknown:
+            raise ValueError(f"unknown word lane setting(s): {', '.join(sorted(unknown))}")
+        if words.get("mode") is not None and words["mode"] not in WORDS_MODES:
+            raise ValueError(f"storage.words_mode must be one of {', '.join(WORDS_MODES)}, not {words['mode']!r}")
+        if words.get("weight") is not None:
+            w = float(words["weight"])
+            if not 0.0 <= w <= 1.0:
+                raise ValueError(f"storage.words_weight is 0 (off) to 1, not {words['weight']!r}")
+            WORDS["weight"] = w
     return settings()
