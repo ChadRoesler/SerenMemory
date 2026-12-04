@@ -51,7 +51,7 @@ from .config import MemoryConfig
 _log = logging.getLogger("seren_memory.store")
 from .draft import DraftMixin
 from .tag_names import same_tag
-from .words import Watched, WordLane
+from .words import Kept, Watched, WordLane
 from .models.schemas import (
     DraftStatus,
     OpStatus,
@@ -207,9 +207,14 @@ class MemoryStore(DraftMixin):
         # word lane reads them again the next time it is asked. Nothing is read
         # until a search asks for words, which none does while the lane is off.
         self.words = WordLane(self._tier_rows)
-        self.short = Watched(_open(s.short_collection), lambda: self.words.changed("short"))
-        self.near = Watched(_open(s.near_collection), lambda: self.words.changed("near"))
-        self.long = Watched(_open(s.long_collection), lambda: self.words.changed("long"))
+        # Each tier's TAGS are kept the same way, for the lookup by topic
+        # (query_by_topic), which read every row of every tier on each call
+        # until 3 Dec 2026 and is asked about three times per federated search.
+        self.tags = Kept(self._tier_tags)
+        self._asked: dict[str, list[float]] = {}        # a question -> its vector, the last few asked
+        self.short = Watched(_open(s.short_collection), lambda: self._written("short"))
+        self.near = Watched(_open(s.near_collection), lambda: self._written("near"))
+        self.long = Watched(_open(s.long_collection), lambda: self._written("long"))
         self.briefs = _open(s.brief_collection)
         # Pruned safety net - aged-out short-term entries land here for a
         # configurable window before true deletion. Insurance against a
@@ -928,6 +933,34 @@ class MemoryStore(DraftMixin):
     # ------------------------------------------------------------------
     #  Query - used by the unified search route
     # ------------------------------------------------------------------
+    def _written(self, tier: str) -> None:
+        """A tier was written to: what is kept of it is read again when next asked for."""
+        self.words.changed(tier)
+        self.tags.changed(tier)
+
+    def _tier_tags(self, tier: str) -> list[tuple[str, dict[str, Any], frozenset[str]]]:
+        """Every row of a tier as (id, metadata, the tags it carries), for the
+        lookup by topic. Metadata only: no document is read to match a tag."""
+        col = {"short": self.short, "near": self.near, "long": self.long}[tier]
+        got = col.get(include=["metadatas"])
+        out = []
+        for rid, raw in zip(got.get("ids") or [], got.get("metadatas") or []):
+            meta = {k: _maybe_json(v) for k, v in (raw or {}).items()}
+            out.append((rid, meta, frozenset(_split_topics(meta.get("topic")))))
+        return out
+
+    def _question_vector(self, query: str) -> list[float]:
+        """A question's vector, embedded once however many times it is asked in
+        a row: one federated search asks by topic about three times with the
+        same question, and each embedding is a model call."""
+        hit = self._asked.get(query)
+        if hit is None:
+            hit = [float(x) for x in self.short._embedding_function([query])[0]]
+            self._asked[query] = hit
+            while len(self._asked) > 16:
+                self._asked.pop(next(iter(self._asked)))
+        return hit
+
     def _tier_rows(self, tier: str) -> list[tuple[str, str]]:
         """Every row of a tier as (id, text), for the word lane. Documents are
         plain SQLite: readable whether or not the vector index is on disk."""
@@ -1105,12 +1138,14 @@ class MemoryStore(DraftMixin):
         space - exactly the entry similarity search misses.
 
         Mechanism (deliberately NOT a vector query): chroma's metadata `where`
-        can't match a single tag out of a comma-joined topic string, so this
-        does the cheap thing the rest of this module already does - a .get()
-        (pure SQLite, no embedder) per tier, then a Python tag-intersection.
-        For a Nano-floor personal store the counts are small enough a linear
-        scan is the right tool (same call shape as get_short_all and the
-        brute-force query fallback).
+        can't match a single tag out of a comma-joined topic string, so the
+        tags are matched in Python. Each tier's tags are KEPT (self.tags) and
+        read again only after that tier is written to: until 3 Dec 2026 every
+        call read every row of every tier, documents and all, which on a store
+        of 1,200 rows was a quarter of a second before the question was even
+        looked at, about three times per federated search. The scan over the
+        kept tags is still linear, and for a personal store that is the right
+        tool. Documents are fetched for the rows handed back and no others.
 
         Ranking is by ASSOCIATION STRENGTH, not distance: more shared tags
         first (an entry tagged with two of your topics is a stronger edge than
@@ -1181,8 +1216,7 @@ class MemoryStore(DraftMixin):
         carried: dict[str, int] = {}        # an asked tag -> how many entries here carry it
         population = 0
         for tier, col in tiers:
-            for row in _zip_get(col.get(include=["documents", "metadatas"]), None):
-                meta = row["metadata"]
+            for rid, meta, carries in self.tags.of(tier):
                 # Same tier filters as /search: skip superseded long-term
                 # (unless asked) and completed near-term (history, not active).
                 if tier == "long" and not include_satellites and meta.get("kind") == "satellite":
@@ -1191,7 +1225,6 @@ class MemoryStore(DraftMixin):
                     continue
                 if tier == "near" and meta.get("completed"):
                     continue
-                carries = set(_split_topics(meta.get("topic")))
                 overlap = wanted & carries
                 slips: dict[str, str] = {}
                 if tolerant and carries:
@@ -1203,12 +1236,12 @@ class MemoryStore(DraftMixin):
                 population += 1
                 for t in overlap:
                     carried[t] = carried.get(t, 0) + 1
-                if row["id"] in exclude or not overlap:
+                if rid in exclude or not overlap:
                     continue
                 hit = {
-                    "id": row["id"],
-                    "content": row["content"],
-                    "metadata": meta,
+                    "id": rid,
+                    "content": None,            # fetched for the rows handed back: see _with_content
+                    "metadata": dict(meta),     # a copy: the kept one is nobody's to change
                     "tier": tier,
                     "matched_topics": sorted(overlap),
                     "overlap": len(overlap),
@@ -1223,9 +1256,21 @@ class MemoryStore(DraftMixin):
             return float(m.get("ts") or m.get("created_at")
                          or m.get("last_confirmed") or 0)
 
+        def _with_content(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            """The documents of these rows, read now: one read per tier, by id."""
+            for tier, col in tiers:
+                mine = [r for r in rows if r["tier"] == tier and r["content"] is None]
+                if not mine:
+                    continue
+                got = col.get(ids=[r["id"] for r in mine], include=["documents"])
+                text = dict(zip(got.get("ids") or [], got.get("documents") or []))
+                for r in mine:
+                    r["content"] = text.get(r["id"]) or ""
+            return rows
+
         if not (query and query.strip() and out):
             out.sort(key=lambda r: (r["overlap"], _recency(r)), reverse=True)
-            return out[:n]
+            return _with_content(out[:n])
 
         # Each tagged entry's distance to the question. The stored vector when
         # it can be read; the entry re-embedded when it cannot (an index not on
@@ -1233,16 +1278,20 @@ class MemoryStore(DraftMixin):
         # serves all three tiers.
         ef = self.short._embedding_function
         try:
-            q_vec = [float(x) for x in ef([query])[0]]
+            q_vec = self._question_vector(query)
         except Exception:  # noqa: BLE001 - no embedder, no question: the old order
             out.sort(key=lambda r: (r["overlap"], _recency(r)), reverse=True)
-            return out[:n]
+            return _with_content(out[:n])
 
-        def _cosine_dist(a, b) -> float:
-            dot = sum(float(x) * float(y) for x, y in zip(a, b))
-            na = math.sqrt(sum(float(x) * float(x) for x in a))
-            nb = math.sqrt(sum(float(y) * float(y) for y in b))
-            return 1.0 if na == 0.0 or nb == 0.0 else 1.0 - dot / (na * nb)
+        def _distances(vectors: list) -> list[float]:
+            """Each vector's cosine distance to the question, in one step."""
+            import numpy as np
+            m = np.asarray(vectors, dtype=float)
+            q = np.asarray(q_vec, dtype=float)
+            norms = np.linalg.norm(m, axis=1) * np.linalg.norm(q)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                sims = np.where(norms == 0.0, 0.0, (m @ q) / norms)
+            return [float(x) for x in 1.0 - sims]
 
         for tier, col in tiers:
             mine = [r for r in out if r["tier"] == tier]
@@ -1259,13 +1308,17 @@ class MemoryStore(DraftMixin):
             lost = [r for r in mine if r["id"] not in vecs]
             if lost:
                 try:
+                    _with_content(lost)                      # re-embedding needs the words
                     again = ef([_retrieval_text(r["content"] or "", r["metadata"].get("topic")) for r in lost])
                     vecs.update({r["id"]: v for r, v in zip(lost, again)})
                 except Exception:  # noqa: BLE001
                     pass
+            have = [r for r in mine if vecs.get(r["id"]) is not None]
             for r in mine:
-                v = vecs.get(r["id"])
-                r["raw_distance"] = round(_cosine_dist(q_vec, v), 6) if v is not None else None
+                r["raw_distance"] = None
+            if have:
+                for r, d in zip(have, _distances([vecs[r["id"]] for r in have])):
+                    r["raw_distance"] = round(d, 6)
 
         # A shared tag counts by how RARE it is here (26 Nov 2026). By the bare
         # count, three tags that half the store carries ("design", "home",
@@ -1289,14 +1342,14 @@ class MemoryStore(DraftMixin):
             out.sort(key=lambda r: (-r["overlap"],
                                     round(r["raw_distance"], 2) if r.get("raw_distance") is not None else 9.0,
                                     rank.get(r["tier"], 3), -_recency(r)))
-            return out[:n]
+            return _with_content(out[:n])
 
         def pull(r: dict[str, Any]) -> float:
             d = r.get("raw_distance")
             return 0.0 if d is None else round(r["strength"], 1) * round(max(0.0, 1.0 - d), 2)
 
         out.sort(key=lambda r: (-pull(r), -round(r["strength"], 1), rank.get(r["tier"], 3), -_recency(r)))
-        return out[:n]
+        return _with_content(out[:n])
 
     def counts(self) -> dict[str, int]:
         return {

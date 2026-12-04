@@ -141,27 +141,40 @@ class Watched:
         return f"Watched({object.__getattribute__(self, '_col')!r})"
 
 
-class WordLane:
-    """The word lane of a store: each tier's TierWords, read when first asked
-    for and again after that tier has been written to."""
+class Kept:
+    """Something read from a tier and kept until that tier is written to.
+    `read(tier)` makes it; `changed(tier)` says the tier was written to, and the
+    next `of(tier)` reads again. The word lane keeps each tier's words this way,
+    and the lookup by topic each tier's tags (collections.MemoryStore.tags)."""
 
-    def __init__(self, read: Callable[[str], Iterable[tuple[str, Optional[str]]]]):
-        self._read = read                       # tier -> (id, text) for every row of it
-        self._built: dict[str, tuple[int, TierWords]] = {}
+    def __init__(self, read: Callable[[str], Any]):
+        self._read = read
+        self._built: dict[str, tuple[int, Any]] = {}
         self._version: dict[str, int] = {}
         self._lock = threading.Lock()
 
     def changed(self, tier: str) -> None:
         self._version[tier] = self._version.get(tier, 0) + 1
 
-    def tier(self, tier: str) -> TierWords:
+    def of(self, tier: str) -> Any:
         with self._lock:
             v = self._version.get(tier, 0)
             had = self._built.get(tier)
             if had is None or had[0] != v:
-                had = (v, TierWords(self._read(tier)))
+                had = (v, self._read(tier))
                 self._built[tier] = had
             return had[1]
+
+
+class WordLane(Kept):
+    """The word lane of a store: each tier's TierWords, read when first asked
+    for and again after that tier has been written to."""
+
+    def __init__(self, read: Callable[[str], Iterable[tuple[str, Optional[str]]]]):
+        super().__init__(lambda tier: TierWords(read(tier)))      # read: tier -> (id, text) for every row of it
+
+    def tier(self, tier: str) -> TierWords:
+        return self.of(tier)
 
     def scores(self, tier: str, query: Optional[str]) -> dict[str, float]:
         return self.tier(tier).scores(query)
