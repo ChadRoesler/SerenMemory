@@ -36,6 +36,7 @@ DISTANCE SPACE:
 """
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import math
@@ -212,6 +213,7 @@ class MemoryStore(DraftMixin):
         # until 3 Dec 2026 and is asked about three times per federated search.
         self.tags = Kept(self._tier_tags)
         self._asked: dict[str, list[float]] = {}        # a question -> its vector, the last few asked
+        self._asked_by: Any = None                      # the embedder those vectors came from
         self.short = Watched(_open(s.short_collection), lambda: self._written("short"))
         self.near = Watched(_open(s.near_collection), lambda: self._written("near"))
         self.long = Watched(_open(s.long_collection), lambda: self._written("long"))
@@ -951,15 +953,37 @@ class MemoryStore(DraftMixin):
 
     def _question_vector(self, query: str) -> list[float]:
         """A question's vector, embedded once however many times it is asked in
-        a row: one federated search asks by topic about three times with the
-        same question, and each embedding is a model call."""
+        a row, and each embedding is a model call. One search asked each tier
+        with the question as text, so the store embedded it again for every
+        tier and again for the word lane's rows: five times, 0.3s each on a
+        small box, 1.5s of a 1.85s search (4 Dec 2026). One federated search
+        also asks by topic about three times with the same question."""
+        ef = self.short._embedding_function
+        if self._asked_by is not ef:                    # another embedder: its vectors are another space
+            self._asked.clear()
+            self._asked_by = ef
         hit = self._asked.get(query)
         if hit is None:
-            hit = [float(x) for x in self.short._embedding_function([query])[0]]
+            hit = [float(x) for x in self._embed_question(query)]
             self._asked[query] = hit
             while len(self._asked) > 16:
                 self._asked.pop(next(iter(self._asked)))
         return hit
+
+    def _embed_question(self, query: str) -> Any:
+        """The vector the store itself would search with. An embedder may embed
+        a question another way than a document, and the store asks it for the
+        question's way; so does this, or the distances would not be the ones a
+        search by text gives."""
+        embed = getattr(self.short, "_embed", None)
+        if not callable(embed):
+            return self.short._embedding_function([query])[0]
+        try:
+            asks = "is_query" in inspect.signature(embed).parameters
+        except (TypeError, ValueError):
+            asks = False
+        # an older store embeds a question as it does a document: then so does this
+        return (embed(input=[query], is_query=True) if asks else embed(input=[query]))[0]
 
     def _tier_rows(self, tier: str) -> list[tuple[str, str]]:
         """Every row of a tier as (id, text), for the word lane. Documents are
@@ -986,7 +1010,7 @@ class MemoryStore(DraftMixin):
         if not want:
             return []
         try:
-            res = col.query(query_texts=[query_text], ids=want, n_results=len(want),
+            res = col.query(query_embeddings=[self._question_vector(query_text)], ids=want, n_results=len(want),
                             include=["documents", "metadatas", "distances"])
             got_ids = res.get("ids", [[]])[0]
             docs = res.get("documents", [[]])[0]
@@ -1017,7 +1041,7 @@ class MemoryStore(DraftMixin):
             return []
         try:
             res = col.query(
-                query_texts=[query_text],
+                query_embeddings=[self._question_vector(query_text)],   # embedded once, whichever tier asks
                 n_results=min(n, col.count()),
                 include=["documents", "metadatas", "distances"],
             )
@@ -1087,10 +1111,9 @@ class MemoryStore(DraftMixin):
             except Exception:  # noqa: BLE001
                 return []
 
-        # Re-embed the query through the same EF the collection uses.
+        # The question's vector, through the same EF the collection uses.
         try:
-            q_vecs = col._embedding_function([query_text])
-            q_vec = q_vecs[0]
+            q_vec = self._question_vector(query_text)
         except Exception:  # noqa: BLE001
             return []
 
