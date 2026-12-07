@@ -189,3 +189,45 @@ def test_vectors_from_one_embedder_are_not_kept_for_another(make_client):
     second = store._question_vector(Q)
     assert second == pytest.approx(list(reversed(first))), "embedded again, by the embedder the store has now"
     assert list(store._asked) == [Q] and store._asked[Q] is second, "and nothing of the other one's is kept"
+
+
+class BareCallable:
+    """An embedder that is only a callable: it has no embed_query for the
+    store to ask. The store's own search by text fails on one of these, and the
+    brute-force fallback used to rescue that search with a plain call. 5.13.0
+    sent the fallback through the question's vector too, and an embedder like
+    this found nothing at all (6 Dec 2026, seen in another project's tests)."""
+
+    def __init__(self) -> None:
+        pass
+
+    @classmethod
+    def name(cls) -> str:
+        return "bare-callable-test"
+
+    def get_config(self) -> dict:
+        return {}
+
+    @classmethod
+    def build_from_config(cls, config: dict) -> "BareCallable":
+        return cls()
+
+    def __call__(self, input):
+        return [[float(x) for x in v] for v in FakeEmbedder()(list(input))]
+
+
+def test_an_embedder_that_is_only_a_callable_still_finds_things(tmp_path):
+    from seren_memory.app import create_app
+    from fastapi.testclient import TestClient
+
+    assert not hasattr(BareCallable(), "embed_query"), "or this proves nothing"
+    cfg = MemoryConfig(storage=StorageConfig(persist_dir=str(tmp_path)), consolidator=ConsolidatorConfig(enabled=False))
+    with TestClient(create_app(cfg, embedding_function=BareCallable(), _allow_store_reset=True)) as c:
+        for text in ("the harbour gate opens at dawn", "a quiet walk in the garden", "the gulls are loud today"):
+            assert c.post("/short", json={"content": text, "topic": "t"}).status_code == 200
+        r = c.post("/search", json={"query": "harbour gate", "n_results": 3})
+        assert r.status_code == 200, r.text
+        hits = r.json()["hits"]
+        assert hits and hits[0]["content"] == "the harbour gate opens at dawn", hits
+        store = c.app.state.store
+        assert "harbour gate" in store._asked, "embedded with a plain call, once, and kept like any other"

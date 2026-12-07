@@ -983,7 +983,18 @@ class MemoryStore(DraftMixin):
         except (TypeError, ValueError):
             asks = False
         # an older store embeds a question as it does a document: then so does this
-        return (embed(input=[query], is_query=True) if asks else embed(input=[query]))[0]
+        try:
+            return (embed(input=[query], is_query=True) if asks else embed(input=[query]))[0]
+        except AttributeError:
+            # AN EMBEDDER THAT IS A BARE CALLABLE (6 Dec 2026). The store asks an
+            # embedder for a question's vector by a method of its own
+            # (embed_query), and one that is only a callable has none: the
+            # store's own search by text fails on it, and until 5.13.0 the
+            # brute-force fallback rescued that search by embedding with a plain
+            # call. 5.13.0 sent the fallback here too, so such an embedder found
+            # nothing at all. A plain call is what it has; and with the vector
+            # in hand the index answers, so it no longer needs the fallback.
+            return self.short._embedding_function([query])[0]
 
     def _tier_rows(self, tier: str) -> list[tuple[str, str]]:
         """Every row of a tier as (id, text), for the word lane. Documents are
