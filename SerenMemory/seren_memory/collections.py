@@ -212,6 +212,10 @@ class MemoryStore(DraftMixin):
         # (query_by_topic), which read every row of every tier on each call
         # until 3 Dec 2026 and is asked about three times per federated search.
         self.tags = Kept(self._tier_tags)
+        # And what hangs on what (each core's satellites, each satellite's cores),
+        # which every search that returned a core read the whole long tier to
+        # work out, documents and all, until 8 Dec 2026.
+        self.shape = Kept(self._tier_shape)
         self._asked: dict[str, list[float]] = {}        # a question -> its vector, the last few asked
         self._asked_by: Any = None                      # the embedder those vectors came from
         self.short = Watched(_open(s.short_collection), lambda: self._written("short"))
@@ -939,6 +943,7 @@ class MemoryStore(DraftMixin):
         """A tier was written to: what is kept of it is read again when next asked for."""
         self.words.changed(tier)
         self.tags.changed(tier)
+        self.shape.changed(tier)
 
     def _tier_tags(self, tier: str) -> list[tuple[str, dict[str, Any], frozenset[str]]]:
         """Every row of a tier as (id, metadata, the tags it carries), for the
@@ -950,6 +955,32 @@ class MemoryStore(DraftMixin):
             meta = {k: _maybe_json(v) for k, v in (raw or {}).items()}
             out.append((rid, meta, frozenset(_split_topics(meta.get("topic")))))
         return out
+
+    def _tier_shape(self, tier: str) -> dict[str, Any]:
+        """What hangs on what in a tier, from its kept tags (metadata only, no
+        document): `sats`, each core's satellites newest first as (created_at,
+        id); `parents`, each satellite's cores; `made`, when each row was made."""
+        sats: dict[str, list[tuple[float, str]]] = {}
+        parents: dict[str, list[str]] = {}
+        made: dict[str, Any] = {}
+        for rid, meta, _tags in self.tags.of(tier):
+            made[rid] = meta.get("created_at")
+            on = satellite_parents(meta)
+            if on:
+                parents[rid] = on
+            for cid in on:
+                sats.setdefault(cid, []).append((float(meta.get("created_at", 0) or 0), rid))
+        for rows in sats.values():
+            rows.sort(reverse=True)
+        return {"sats": sats, "parents": parents, "made": made}
+
+    def long_documents(self, ids: list[str]) -> dict[str, str]:
+        """The text of these long-term rows, by id: one read, for these and no others."""
+        want = list(dict.fromkeys(i for i in ids if i))
+        if not want:
+            return {}
+        got = self.long.get(ids=want, include=["documents"])
+        return {i: (d or "") for i, d in zip(got.get("ids") or [], got.get("documents") or [])}
 
     def _question_vector(self, query: str) -> list[float]:
         """A question's vector, embedded once however many times it is asked in

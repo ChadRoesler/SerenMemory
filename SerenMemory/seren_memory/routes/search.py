@@ -334,21 +334,28 @@ def _attach_surroundings(store, hits: list[SearchHit], *, inline: bool, recent: 
     cores = [h for h in hits if h.tier == "long" and h.metadata.get("kind", "core") != "satellite"]
     if not cores:
         return
-    rows = store.long.get(include=["documents", "metadatas"])
-    ids = rows.get("ids") or []
-    docs = rows.get("documents") or []
-    metas = rows.get("metadatas") or []
-    by_id = {i: (docs[k] if k < len(docs) else "", metas[k] or {}) for k, i in enumerate(ids)}
-    sats: dict[str, list[tuple[float, str, str]]] = {}
-    parents: dict[str, list[str]] = {}          # satellite id -> every core it hangs on
-    for i, (doc, meta) in by_id.items():
-        on = satellite_parents(meta)
-        if on:
-            parents[i] = on
-        for cid in on:
-            sats.setdefault(cid, []).append((float(meta.get("created_at", 0) or 0), i, doc))
+    # WHAT HANGS ON WHAT IS KEPT (8 Dec 2026). This read the whole long tier on
+    # every search that returned a core, documents and all, to count satellites
+    # and find the newest: about a fifth of a second of a half-second search on
+    # a store of a thousand long rows, most of it text nobody was shown. The
+    # store keeps the shape now (MemoryStore.shape: each core's satellites
+    # newest first, each satellite's cores) and reads it again only after the
+    # long tier is written to. Documents are read for the rows that can ride
+    # and no others: per core the first 2 x `recent` of its satellites (match
+    # order may skip up to `recent` already-listed ones before it fills), and
+    # the core it superseded.
+    shape = store.shape.of("long")
+    kept, parents, made = shape["sats"], shape["parents"], shape["made"]
+    want: set[str] = set()
+    if inline:
+        for h in cores:
+            if recent > 0:
+                want.update(i for _ts, i in kept.get(h.id, [])[: 2 * recent])
+            if h.metadata.get("supersedes"):
+                want.add(h.metadata["supersedes"])
+    docs = store.long_documents(sorted(want)) if want else {}
     for h in cores:
-        mine = sorted(sats.get(h.id, []), reverse=True)
+        mine = [(ts, i, docs.get(i, "")) for ts, i in kept.get(h.id, [])]
         sup = h.metadata.get("supersedes")
         out: dict = {
             "satellites": len(mine),
@@ -377,9 +384,8 @@ def _attach_surroundings(store, hits: list[SearchHit], *, inline: bool, recent: 
                 others = [c for c in parents.get(r.get("id"), []) if c != h.id]
                 if others:
                     r["also_core_ids"] = others
-            if sup and sup in by_id:
-                out["supersedes_entry"] = {"id": sup, "content": by_id[sup][0],
-                                           "created_at": by_id[sup][1].get("created_at")}
+            if sup and sup in made:
+                out["supersedes_entry"] = {"id": sup, "content": docs.get(sup, ""), "created_at": made[sup]}
         h.surroundings = out
 
 
