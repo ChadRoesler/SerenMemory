@@ -26,6 +26,9 @@ server:
   #   Authorization: Bearer <token>
   # on every endpoint except / and /health.
   bearer_token: ""
+  # Better: point at the secret instead of writing it here. Precedence is inline > keyring > env.
+  # bearer_token_env: SEREN_MEMORY_TOKEN           # the NAME of an env var holding the token
+  # bearer_token_keyring: "seren-memory/bearer"    # "service/username" in the OS keychain
 
 storage:
   # Where chroma persists. ~ is expanded. Created if missing.
@@ -35,6 +38,7 @@ storage:
   near_collection: seren_near
   long_collection: seren_long
   brief_collection: seren_briefs
+  draft_collection: seren_consolidator_drafts   # where the hippocampus's drafts wait for review
   # Embedding model. Leave null for chroma's default (all-MiniLM-L6-v2 as
   # ONNX, ~80MB, CPU-friendly, no torch, downloaded on first use). Naming a
   # model needs `pip install seren-memory[st]` (sentence-transformers, and
@@ -45,6 +49,8 @@ storage:
   # Worth turning on when the store gets asked in names more than in
   # sentences (a tool, a file, a date); 0.5 is a fair place to start.
   words_weight: 0.0
+  # How a word match is scored. flat is the only one here (bm25 with no penalty for a long
+  # row); the key exists so this store and SerenLoci read alike.
   words_mode: flat
 
 lifetimes:
@@ -132,3 +138,18 @@ updates:
 #
 # backup.compress: gz | xz | none - how an archive is compressed when a
 # Lodestar pulls one.
+#
+# ── Backups ────────────────────────────────────────────────────
+#
+# backup:
+#   enabled: true
+#   dir: ""               # blank = `backups` beside the store. Another disk survives a dead one.
+#   every_hours: 24       # a snapshot whenever the newest is older than this; 0 = only when asked
+#   keep_daily: 14        # the newest 14 are kept...
+#   keep_weekly: 8        # ...then one a week for 8 weeks
+#   compress: gz          # gz | xz | none (xz is smaller on the sqlite half, nothing on the vectors)
+#   # THE RESTORE. A snapshot folder (or its .tar.gz) to put back at startup, and why. Only into
+#   # an EMPTY store: one that holds anything is never overwritten. No route and no tool does
+#   # this, on purpose: it is these two keys and a restart.
+#   restore_from: ""
+#   restore_reason: ""

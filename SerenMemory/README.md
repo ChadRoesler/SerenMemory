@@ -579,6 +579,108 @@ Run by SerenHippocampus, not by this process:
 
 ---
 
+## Reference
+
+Everything this service takes and answers, in one place. `tests/test_readme_names_everything.py` fails when a config field or a route is missing from this file or from `seren-memory.yaml.sample`, so the list cannot fall behind the code.
+
+### Every config field
+
+All optional: with no file at all the defaults below are what runs. `SEREN_MEMORY_*` env vars override the file.
+
+| field | default | what it does |
+|---|---|---|
+| `server.host` | `127.0.0.1` | The address it listens on. Beyond loopback it needs a token, or `allow_open_lan`. |
+| `server.port` | `7420` | The port. |
+| `server.bearer_token_env` | empty | The NAME of an env var holding the token callers must present. Empty across all three pointers means no auth. |
+| `server.bearer_token_keyring` | empty | The same token, as `service/username` in the OS keychain. |
+| `server.bearer_token` | empty | The same token written inline: the escape hatch. Precedence is inline, then keyring, then env. |
+| `server.allow_open_lan` | `false` | Written consent to listen beyond loopback with no token. Without it that combination refuses to start. |
+| `storage.persist_dir` | `~/.seren-memory/chroma` | Where the store lives. Each tier is a collection inside it. |
+| `storage.short_collection` | `seren_short` | The short-term tier's collection name. The five names rarely need changing. |
+| `storage.near_collection` | `seren_near` | The near-term tier's (open intents). |
+| `storage.long_collection` | `seren_long` | The long-term tier's (cores and satellites). |
+| `storage.brief_collection` | `seren_briefs` | Where briefs are kept. |
+| `storage.draft_collection` | `seren_consolidator_drafts` | Where the hippocampus's drafts wait for review. |
+| `storage.embedding_model` | none | None is chroma's default (all-MiniLM-L6-v2 as ONNX, about 80 MB, fine on a CPU, no torch). Naming a model needs the `[st]` extra. Changing it on a store that already holds memories starts safe mode, and a migration to accept or deny. |
+| `storage.words_weight` | `0.0` | The word lane: how much a match on the words of a question counts beside a match on its meaning, 0 to 1. 0 is off, and recall is ranked on meaning alone. Worth turning on when the store is asked in names more than in sentences; 0.5 is a fair place to start. |
+| `storage.words_mode` | `flat` | How a word match is scored. `flat` is the only one here: bm25 with no penalty for a long row. The key exists so this store and SerenLoci read alike. |
+| `lifetimes.short_term_seconds` | `691200` (8 days) | A short-term entry older than this may age out at a sleep, unless it was promoted or is pinned. |
+| `lifetimes.near_term_review_seconds` | `2592000` (30 days) | An intent with no expiry of its own that has gone this long unfulfilled is reviewed. Reviewed, not deleted. |
+| `consolidator.pruned_safety_days` | `14` | Before `/tidy` deletes an aged-out short-term entry it is copied to a `pruned` collection for this many days. 0 is no safety net. |
+| `consolidator.enabled`, `consolidator.mode` | `false`, `external` | Retired on 25 Sept 2026, when consolidation moved to SerenHippocampus. An old config's values still load and are ignored. |
+| `orbit.enabled` | `true` | Low core orbit: when a short-term memory is written, it is marked as orbiting each core it sits near. A hint, not an attach; in recall a short that matches brings those cores up with it. |
+| `orbit.max_distance` | `0.45` | How near a core must be (cosine distance, the measure recall uses) for a short to orbit it. Too loose and every short lifts something. |
+| `orbit.max_cores` | `3` | The most cores one short may orbit. |
+| `tls.trust_system_store` | `false` | Route outbound TLS through the OS trust store, for a box behind an intercepting proxy whose root CA is not in Python's bundle. Needs the `[corp]` extra. |
+| `updates.enabled` | `true` | Ask the package index whether a newer release exists and report it on `GET /`. It never upgrades itself. |
+| `updates.check_interval_hours` | `6` | How long an answer is cached. The lookup is never in the request path. |
+| `updates.allow_prerelease` | `false` | Offer release candidates too. |
+| `updates.index_url` | PyPI's JSON API | Where to ask. Change it for a private index. |
+| `backup.enabled` | `true` | Take snapshots of the store. |
+| `backup.dir` | `backups` beside the store | Where snapshots go. Point it at another disk: a copy on the same disk survives a bad migration, not a dead disk. |
+| `backup.every_hours` | `24` | A snapshot whenever the newest is older than this. 0: never on its own, only when something asks. |
+| `backup.keep_daily` | `14` | The newest this-many snapshots are kept... |
+| `backup.keep_weekly` | `8` | ...then one a week for this many weeks. |
+| `backup.compress` | `gz` | How an archive is compressed when one is handed over: `gz`, `xz` (smaller on the sqlite half, nothing on the vectors) or `none`. |
+| `backup.restore_from` | empty | A snapshot folder (or its `.tar.gz`) to put back at startup. Only into an EMPTY store: one that holds anything is never overwritten, and the key is passed by with a line in the log. No route and no tool does this, on purpose: it is these two keys and a restart. |
+| `backup.restore_reason` | empty | Why it is being restored, kept with the restore. |
+| `eidetic.enabled` | `true` | Let entries keep pictures, clips, sounds and PDFs. |
+| `eidetic.dir` | `eidetic` beside the store | Where the bytes go, each under its hash. |
+| `eidetic.max_bytes` | 256 MB | The most one may weigh. |
+| `eidetic.max_total` | 32 GB | The most the folder may hold. |
+| `eidetic.sources` | none | Where one may be taken from: a folder on this box, a URL prefix, or `{url, bearer_token_env}` for a source that wants a token. Nothing listed means nothing can be kept, and the tool says so. |
+
+### Every route
+
+| route | what it does |
+|---|---|
+| `GET /` | What this is, its version, and whether a newer release exists. |
+| `GET /health` | Liveness. |
+| `GET /viewer` | The Halls viewer. |
+| `POST /search` | Recall: all three tiers at once, merged by one score. |
+| `POST /by_topic` | Association recall: entries TAGGED with any of `topics`, not vector similarity. Finds an entry that shares a topic with the question even when its wording put it far away. |
+| `GET /memory/{entry_id}` | One memory in full by its id, whichever tier holds it: what a pointer from `/search` opens. |
+| `POST /short` | Write a short-term memory. Real-time, no gate. |
+| `GET /short` | List short-term entries, most recent first. |
+| `GET /short/aging` | The short-terms that reach the end of their lifetime within `within_seconds`, oldest first: what a sleep decides about. |
+| `POST /short/reorbit` | Mark every short-term's orbit again from the cores as they are now. |
+| `DELETE /short/{entry_id}` | Remove a short-term entry. This tier is the scratchpad and is meant to be mutable. |
+| `POST /short/{entry_id}/preserve` | Mark an entry to be promoted VERBATIM at the next sleep, and pin it until then. |
+| `POST /short/{entry_id}/release` | Take the verbatim mark back off. |
+| `POST /short/{entry_id}/promote` | Move an entry to long-term verbatim now, without waiting for a sleep. 409 while a draft holds it. |
+| `POST /near` | Write an open intent. Real-time, no gate. |
+| `GET /near` | List open intents. Completed ones are hidden by default. |
+| `GET /near/due` | The intents read by their triggers: what is due now, the standing notes, what is still waiting, what has expired. |
+| `POST /near/{entry_id}/complete` | Mark an intent as acted on. The next `/tidy` turns it into a long-term record. |
+| `DELETE /near/{entry_id}` | Drop an intent. |
+| `GET /long` | List long-term memories. Superseded ones and satellites are hidden unless asked for. |
+| `GET /long/map` | Every core and satellite placed in three dimensions by what it means, with the links between them. What the Halls' Map draws. |
+| `GET /long/hot-satellites` | The satellites that keep being the episode a core was found through, most recalled first. What the hippocampus reads to propose a promotion. |
+| `GET /long/{entry_id}/satellites` | A core's surroundings: its supporting episodes, oldest first, and the core it superseded. |
+| `POST /long/{entry_id}/forget` | Flag a long-term memory for purging at the next sleep. A reason is required. |
+| `POST /long/{entry_id}/purge` | Purge now: the entry, its satellites, the short-terms it came from, and every migration backup beside the store, leaving a tombstone. The emergency door. |
+| `GET /tombstones` | What has been purged: id, kind, reason, time, and what the cascade removed. Never the content. |
+| `POST /brief` | Submit a brief. It is what a sleep drafts on. |
+| `GET /brief` | The open briefs, newest first. |
+| `POST /brief/{brief_id}/consume` | Retire a brief once the sleep it steered has landed. |
+| `POST /drafts` | Submit a draft: a list of operations on long-term, each reviewed on its own. |
+| `GET /drafts` | List drafts, by status. |
+| `GET /drafts/{draft_id}` | One draft. `review=true` shows each operation beside the core it would change. |
+| `GET /drafts/{draft_id}/chain` | A draft's whole chain: every attempt, with its verdicts. |
+| `POST /drafts/{draft_id}/review` | Approve or deny operations, one verdict each. Approved ones are applied now. |
+| `POST /drafts/{draft_id}/close` | Close a reviewed draft: its chain has landed. |
+| `POST /tidy` | The mechanical steps of a sleep, each opt-in per call: age out short-terms, turn completed intents into records, sweep the pruned collection, execute the purge flags. |
+| `GET /audit` | Every sleep's chain end to end, and how each drafting model did. |
+| `POST /memory/{entry_id}/eidetic` | Keep a picture with an entry, from a path or URL under `eidetic.sources`. |
+| `GET /eidetic` | Every picture kept, once each, newest first, with what it is attached to. |
+| `GET /memory/{entry_id}/eidetic/{digest}` | One picture's bytes, only through an entry that keeps it. |
+| `DELETE /memory/{entry_id}/eidetic/{digest}` | Take one picture off an entry. |
+| `GET /migrate/status` | Safe mode and migration progress, when the configured embedding model is not the one the store was built under. |
+| `POST /migrate/accept` | Re-embed the store into a new folder under the configured model. The old folder is left as the way back. |
+| `POST /migrate/deny` | Put the config's embedding model back to the one the store was built under. |
+| `POST /migrate/restart` | Restart the service so a migrated or reverted store loads. Only when something is there to bring it back up. |
+| `POST /reconcile/distill` | Re-embed existing short and long entries onto the distilled retrieval key. Lossless: only the vector changes. |
+
 ## Tests
 
 | Test file | What it covers |
