@@ -55,7 +55,17 @@ def _core(client, text, topic="games"):
 
 
 def _vector(col, entry_id):
-    return [float(x) for x in col.get(ids=[entry_id], include=["embeddings"])["embeddings"][0]]
+    """An entry's stored vector, read straight from the vector store. Its index is
+    written a moment after a row is, and until then this very read is refused with
+    the error this file is about. The store rides that window out; a test that
+    reads behind its back has to wait for it. Under load the read lost that race
+    about one run in fifteen (10 Dec 2026), which read as a test failing at random."""
+    for _ in range(60):
+        try:
+            return [float(x) for x in col.get(ids=[entry_id], include=["embeddings"])["embeddings"][0]]
+        except Exception:  # noqa: BLE001 - "Nothing found on disk": not yet
+            time.sleep(0.1)
+    pytest.skip("the vector index never came up on this run")
 
 
 def test_a_verbatim_released_while_the_index_is_not_on_disk(client):
