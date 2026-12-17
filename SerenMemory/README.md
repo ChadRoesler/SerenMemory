@@ -440,6 +440,40 @@ still scrubbed by a purge. A `consolidator:` block in an existing config still
 loads: `enabled` and `mode` are ignored, `pruned_safety_days` is read by
 `/tidy`.
 
+### A check: a question about a memory and a fact
+
+A memory and a fact can disagree, and when the memory is the newer of the two
+it may be the only place the newer word is. Whoever finds such a pair cannot
+say which is right, so a draft can ASK. An operation of kind `check` sets one
+sentence of a short-term memory (`content`) against a fact another store keeps
+(`check`: `memory_id`, `store`, `project`, `key`, `fact_id`, `value`, which of
+the two is `newer`, and the small model's `guess` when there is a model). It
+consumes no short-term and names no core.
+
+The review answers it with a label:
+
+```json
+{"decisions": [{"op": 4, "label": "different"}]}
+```
+
+`same`, `different` or `neither`. A bare approve takes the guess when there is
+one; a check is never denied, and `neither` is the answer for a question, a
+plan, or a sentence that neither agrees nor disagrees. Nothing is written to
+long-term. The memory is marked with what it was set against (`checked`), so
+the same question is not asked twice.
+
+`different`, where the memory is the newer of the two, **holds** the memory:
+it is not listed by `GET /short/aging` and `/tidy` does not take it, however
+old it grows, until `DELETE /short/{entry_id}/hold` lets it go. `GET
+/short/held` lists what is held and the fact each waits on. Which of the two
+is right is not decided here: that is settled in the store that keeps the
+fact, by whoever lives in it.
+
+A search can also say it is not a recall: `POST /search` with `"count": false`
+leaves the recall ledger alone. A machine looking something up for its own
+work (a hippocampus finding the nearest cores while it drafts) is not the
+inhabitant remembering, and the ledger is what proposes a promotion.
+
 ---
 
 ## GitHub Copilot / MCP (agent mode)
@@ -568,7 +602,7 @@ Memory entries live in a ChromaDB collection, one per tier, under a local persis
 Run by SerenHippocampus, not by this process:
 
 1. **Brief** — the main model's brief opens the sleep; its promote and noise hints steer the draft.
-2. **Draft** — the hippocampus proposes operations (`new_core`, `attach`, `supersede`, `verbatim`) and submits them to `POST /drafts`.
+2. **Draft** — the hippocampus proposes operations (`new_core`, `attach`, `supersede`, `verbatim`, and a `check` where it has a question about a memory and a fact) and submits them to `POST /drafts`.
 3. **Review** — the main model approves or denies each; denied ones come back redrafted with the critique, until a terminal attempt.
 4. **Tidy** — `POST /tidy` ages out short-terms, maintains near-term, sweeps the pruned tier and purges what is flagged.
 5. **Close** — once the chain lands, the hippocampus closes the drafts and consumes the brief.
@@ -637,12 +671,14 @@ All optional: with no file at all the defaults below are what runs. `SEREN_MEMOR
 | `GET /` | What this is, its version, and whether a newer release exists. |
 | `GET /health` | Liveness. |
 | `GET /viewer` | The Halls viewer. |
-| `POST /search` | Recall: all three tiers at once, merged by one score. |
+| `POST /search` | Recall: all three tiers at once, merged by one score. `"count": false` leaves the recall ledger alone, for a caller that is looking something up and not remembering. |
 | `POST /by_topic` | Association recall: entries TAGGED with any of `topics`, not vector similarity. Finds an entry that shares a topic with the question even when its wording put it far away. |
 | `GET /memory/{entry_id}` | One memory in full by its id, whichever tier holds it: what a pointer from `/search` opens. |
 | `POST /short` | Write a short-term memory. Real-time, no gate. |
 | `GET /short` | List short-term entries, most recent first. |
-| `GET /short/aging` | The short-terms that reach the end of their lifetime within `within_seconds`, oldest first: what a sleep decides about. |
+| `GET /short/aging` | The short-terms that reach the end of their lifetime within `within_seconds`, oldest first: what a sleep decides about. Ones held for a fact are left out. |
+| `GET /short/held` | The short-terms held back from aging out: a reviewed check found each saying something different from a fact and newer than it. Each says the fact it waits on. |
+| `DELETE /short/{entry_id}/hold` | Let a held short-term age like any other again: the fact has been looked at. 404 when it was not held. |
 | `POST /short/reorbit` | Mark every short-term's orbit again from the cores as they are now. |
 | `DELETE /short/{entry_id}` | Remove a short-term entry. This tier is the scratchpad and is meant to be mutable. |
 | `POST /short/{entry_id}/preserve` | Mark an entry to be promoted VERBATIM at the next sleep, and pin it until then. |
@@ -667,7 +703,7 @@ All optional: with no file at all the defaults below are what runs. `SEREN_MEMOR
 | `GET /drafts` | List drafts, by status. |
 | `GET /drafts/{draft_id}` | One draft. `review=true` shows each operation beside the core it would change. |
 | `GET /drafts/{draft_id}/chain` | A draft's whole chain: every attempt, with its verdicts. |
-| `POST /drafts/{draft_id}/review` | Approve or deny operations, one verdict each. Approved ones are applied now. |
+| `POST /drafts/{draft_id}/review` | Approve or deny operations, one verdict each. Approved ones are applied now. A `check` operation is answered with `"label"` (`same`, `different`, `neither`) and writes nothing to long-term. |
 | `POST /drafts/{draft_id}/close` | Close a reviewed draft: its chain has landed. |
 | `POST /tidy` | The mechanical steps of a sleep, each opt-in per call: age out short-terms, turn completed intents into records, sweep the pruned collection, execute the purge flags. |
 | `GET /audit` | Every sleep's chain end to end, and how each drafting model did. |
@@ -686,6 +722,7 @@ All optional: with no file at all the defaults below are what runs. `SEREN_MEMOR
 | Test file | What it covers |
 |-----------|----------------|
 | `tests/test_search.py`, `test_by_topic.py` | Unified recall and the association edge (topic-tag match; one name spelled two ways is one tag unless `spelling: "exact"`) |
+| `tests/test_check_ops.py` | A draft's `check` operation: answered with a label and never denied, `different` and newer holds the memory from aging until released, and a search with `count: false` leaves the recall ledger alone |
 | `tests/test_drafts.py`, `test_brief.py` | The hippocampus's drafts: per-operation review, satellites, supersession, the purge cascade, the close, the `/dockets` alias; briefs |
 | `tests/test_store_hygiene.py` | The chroma boundary: cosine everywhere, crash-safe rebuilds, distilled re-embed on migration, metadata keys that can be removed |
 | `tests/test_embedder.py` | The embedder stamp, the boot guard, migration and its restore |

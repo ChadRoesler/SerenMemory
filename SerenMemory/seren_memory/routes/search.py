@@ -219,11 +219,16 @@ async def search(request: Request, req: SearchRequest = Body(...)) -> SearchResp
     # The recall ledger (seren_memory.hits): a satellite that was the episode
     # behind a core in the FINAL packet is counted once. A core found again
     # and again through the same episode is how a promotion gets noticed.
-    try:
-        store.hits.bump({h.matched_via["id"] for h in top
-                         if h.matched_via and h.matched_via.get("tier") == "long" and h.matched_via.get("id")})
-    except Exception as e:  # noqa: BLE001 - a count never fails a search
-        log.warning("search: could not count satellite hits (%s: %s)", type(e).__name__, e)
+    # Not when the caller says it is not recalling (count: false): the
+    # hippocampus looking for the nearest cores while it drafts is a machine
+    # doing its work, and until 17 Dec 2026 every one of those lookups counted
+    # toward the promotions it then proposed.
+    if req.count:
+        try:
+            store.hits.bump({h.matched_via["id"] for h in top
+                             if h.matched_via and h.matched_via.get("tier") == "long" and h.matched_via.get("id")})
+        except Exception as e:  # noqa: BLE001 - a count never fails a search
+            log.warning("search: could not count satellite hits (%s: %s)", type(e).__name__, e)
     _attach_surroundings(store, top, inline=req.with_surroundings, recent=req.surroundings_n,
                          near=near if by_match else None)
     return SearchResponse(

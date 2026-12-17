@@ -617,6 +617,20 @@ class MemoryToolImpl:
         to it. If one is part of this story too, on any attempt:
           {"op": 0, "verdict": "approve", "link_satellite_ids": ["<satellite id>"]}
 
+        A CHECK IS A QUESTION, NOT A CHANGE. An operation of kind "check" sets
+        one sentence of a memory (content) against a fact another store keeps
+        (check.value) and asks: does the sentence say the same, something
+        different, or neither? Answer it with a label:
+          {"op": 4, "label": "different"}
+        A bare approve takes the small model's guess when there is one
+        (check.guess). A check is never denied; "neither" is the answer for a
+        question, a plan, or a sentence that neither agrees nor disagrees.
+        Nothing is written to long-term. "different", where the memory is the
+        newer of the two (check.newer), holds the memory in short-term until
+        the fact has been looked at: it may be the only place the newer word
+        is. Which of the two is right is not decided here; settle that in the
+        store that keeps the fact.
+
         WHAT IT CONSUMES, on any attempt. Approving archives the short-terms
         the operation names in source_short_ids, and only those. Where
         get_draft shows sources_check, the operation leaves fragments in

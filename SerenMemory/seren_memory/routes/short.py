@@ -42,12 +42,34 @@ async def aging(request: Request, within_seconds: float = 0.0):
     a sleep decides about, and the only ones it touches. The lifetime is
     Memory's (lifetimes.short_term_seconds), so the hippocampus never keeps
     a second copy of the number. Pinned ones are listed and say so; ones a
-    pending draft holds are not."""
+    pending draft holds are not, and neither are ones held for a fact to be
+    looked at (GET /short/held)."""
     store = request.app.state.store
     lifetime = float(request.app.state.config.lifetimes.short_term_seconds)
     rows = store.aging_short(lifetime, max(0.0, float(within_seconds)))
     return {"lifetime_seconds": lifetime, "within_seconds": within_seconds,
             "count": len(rows), "entries": rows}
+
+
+@router.get("/held")
+async def held(request: Request):
+    """The short-terms held back from aging out: a reviewed check found each
+    one saying something different from a fact and newer than it, so it may
+    be the only place the newer word is. Each row's metadata says what it
+    waits on (held_for, as "store:project/key"), since when (held_at) and
+    which draft asked (held_by_draft)."""
+    rows = request.app.state.store.held_for_a_fact()
+    rows.sort(key=lambda r: float((r.get("metadata") or {}).get("held_at") or 0))
+    return {"count": len(rows), "entries": rows}
+
+
+@router.delete("/{entry_id}/hold")
+async def release_hold(request: Request, entry_id: str):
+    """Let a held short-term go back to aging like any other: the fact it
+    waited on has been looked at. 404 when it was not held."""
+    if not request.app.state.store.release_hold(entry_id):
+        raise HTTPException(404, f"'{entry_id}' is not a short-term held for a fact")
+    return {"ok": True, "released": entry_id}
 
 
 @router.delete("/{entry_id}")

@@ -392,7 +392,11 @@ def create_app(config: MemoryConfig | None = None, embedding_function=None,
                              # in recall, is re-tested on a supersede and released on a forget
                              "orbit",
                              # 8 Nov 2026: satellite promotion and the recall ledger behind it
-                             "promote", "satellite_hits"]}
+                             "promote", "satellite_hits",
+                             # 17 Dec 2026: a draft can ask a question about a memory and a fact (check), a
+                             # memory newer than a fact it disagrees with is held from aging out, and a
+                             # search can be asked not to count in the recall ledger (count: false)
+                             "check_ops", "holds", "quiet_search"]}
 
     # -- The Halls viewer --
     # Serves the introspection UI same-origin. This isn't just a debug tool -

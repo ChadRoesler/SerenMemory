@@ -37,6 +37,13 @@ THE SHAPE
         age_out     a short-term at the end of its week, let go (22 Oct
                     2026): archived to pruned like any that ages out, but
                     as a verdict the reviewer saw, not by being left out
+        check       a question and not a change (17 Dec 2026): a sentence of
+                    a short-term memory set against a fact another store
+                    keeps. The review answers it with a label - same,
+                    different, neither - and writes nothing to long-term.
+                    "different", where the memory is the newer of the two,
+                    holds the memory in short-term until the fact has been
+                    looked at: it may be the only place the newer word is
 
     Long-term is a core and its surroundings. Recall returns cores.
     Satellites (kind=satellite, core_id=<core>) are the supporting episodes
@@ -132,6 +139,7 @@ import re
 import time
 from typing import Any, Optional
 
+from .models.schemas import CHECK_LABELS
 from .models.schemas import (
     Draft, DraftOperation, DraftOpKind, DraftStatus, LongTermEntry, OpStatus, Source,
 )
@@ -295,6 +303,11 @@ class DraftMixin:
         for i, op in enumerate(d.operations):
             op.index = i
         for i, op in enumerate(d.operations):
+            if op.kind == DraftOpKind.CHECK:
+                self._check_a_check(i, op)          # a question: no target, no sources, none of what follows
+                continue
+            if op.check is not None:
+                raise DraftError(f"operation {i}: `check` is only for a check, not {op.kind.value}")
             if op.target_op is not None:
                 self._check_target_op(d, i, op)
             elif op.kind in _TARGETED and not op.target_core_id:
@@ -324,6 +337,9 @@ class DraftMixin:
         d.cluster_id = d.cluster_id or d.id
         self.drafts.add(documents=[d.summary or "(no summary)"],
                          metadatas=[_draft_meta(d)], ids=[d.id])
+        for op in d.operations:
+            if op.kind == DraftOpKind.CHECK:
+                self._mark_checked(op)
         return d
 
     def _promote_row(self, i: int, sat_id: Optional[str], op: Optional[DraftOperation] = None) -> dict[str, Any]:
@@ -532,6 +548,10 @@ class DraftMixin:
                 raise DraftError(f"operation {idx} is decided twice in one review")
             seen.add(idx)
             verdict = str(dec.get("verdict", "")).lower()
+            if op.kind == DraftOpKind.CHECK:
+                # answered, not approved or denied: the label is the whole review
+                plan.append((idx, op, "approve", {**dec, "_label": self._check_label(idx, op, verdict, dec)}))
+                continue
             if verdict == "approve":
                 edited = dec.get("edited_content")
                 if edited is not None:
@@ -582,6 +602,13 @@ class DraftMixin:
         applied: list[dict[str, Any]] = []
         try:
             for idx, op, verdict, dec in plan:
+                if op.kind == DraftOpKind.CHECK:
+                    result = self._apply_check(d, op, dec["_label"], from_guess=dec.get("label") is None)
+                    op.status = OpStatus.APPROVED
+                    op.note = dec.get("note") or None
+                    op.reviewed_at = time.time()
+                    applied.append({"op": idx, **result})
+                    continue
                 if verdict == "approve":
                     if dec.get("edited_content") is not None:
                         op.edited_content = str(dec["edited_content"])
@@ -635,6 +662,85 @@ class DraftMixin:
             "results": applied,
         }
 
+    # -- a check: a question about a memory and a fact --------------------------
+    def _check_a_check(self, i: int, op: DraftOperation) -> None:
+        """A check as it must arrive: the memory, the fact, the sentence, and
+        nothing an operation on long-term carries."""
+        chk = op.check if isinstance(op.check, dict) else None
+        if not chk or not str(chk.get("memory_id") or "").strip() or not str(chk.get("key") or "").strip():
+            raise DraftError(f"operation {i} (check) needs check.memory_id and check.key: the memory, and the fact "
+                             "it is set against")
+        if not (op.content or "").strip():
+            raise DraftError(f"operation {i} (check) needs content: the sentence of the memory that is being checked")
+        if (op.source_short_ids or op.target_core_id or op.target_op is not None or op.target_satellite_id
+                or op.also_target_core_ids):
+            raise DraftError(f"operation {i}: a check consumes no short-term and has no target; it asks one question")
+        guess = chk.get("guess")
+        if guess is not None and str(guess).strip().lower() not in CHECK_LABELS:
+            raise DraftError(f"operation {i}: check.guess must be one of {', '.join(CHECK_LABELS)} (or left out)")
+        if chk.get("newer") not in (None, "memory", "fact"):
+            raise DraftError(f"operation {i}: check.newer says which is the later word: 'memory' or 'fact'")
+        if not self._shorts_present([str(chk["memory_id"])]):
+            raise DraftError(f"operation {i}: no short-term '{chk['memory_id']}' to check")
+        op.check = {**chk, "memory_id": str(chk["memory_id"]), "store": str(chk.get("store") or "loci"),
+                    "project": str(chk.get("project") or "*"), "key": str(chk["key"]),
+                    "guess": str(guess).strip().lower() if guess is not None else None}
+
+    @staticmethod
+    def _check_address(chk: dict[str, Any]) -> str:
+        return f"{chk.get('store') or 'loci'}:{chk.get('project') or '*'}/{chk.get('key')}"
+
+    def _mark_checked(self, op: DraftOperation) -> None:
+        """Say on the memory that it has been set against this value of this
+        fact, so the next sleep does not ask the same question again. A new
+        value of the fact is another question."""
+        import json
+        chk = op.check or {}
+        rows = self._shorts_present([str(chk.get("memory_id"))])
+        if not rows:
+            return
+        was = _maybe_json((rows[0].get("metadata") or {}).get("checked")) or []
+        token = self._check_address(chk) + (f"#{chk['fact_id']}" if chk.get("fact_id") else "")
+        seen = sorted({str(x) for x in (was if isinstance(was, list) else [was])} | {token})
+        self.update_short_metadata(rows[0]["id"], {"checked": json.dumps(seen)})
+
+    @staticmethod
+    def _check_label(idx: int, op: DraftOperation, verdict: str, dec: dict[str, Any]) -> str:
+        """The label a decision gives a check: its own, or the small model's
+        guess on a bare approve. A check is never denied: there is nothing to
+        redraft, and "neither" is always there to say."""
+        if verdict == "deny":
+            raise DraftError(f"operation {idx} is a check: it is answered with \"label\" "
+                             f"({', '.join(CHECK_LABELS)}), not denied. neither is the answer when it is not one of the others")
+        label = dec.get("label")
+        if label is None:
+            if verdict != "approve":
+                raise DraftError(f"operation {idx} is a check: give \"label\" ({', '.join(CHECK_LABELS)})")
+            label = (op.check or {}).get("guess")
+            if label is None:
+                raise DraftError(f"operation {idx} is a check with no guess to approve: give \"label\" "
+                                 f"({', '.join(CHECK_LABELS)})")
+        label = str(label).strip().lower()
+        if label not in CHECK_LABELS:
+            raise DraftError(f"operation {idx}: label must be one of {', '.join(CHECK_LABELS)}")
+        return label
+
+    def _apply_check(self, d: Draft, op: DraftOperation, label: str, from_guess: bool) -> dict[str, Any]:
+        """Keep the answer on the operation. When the memory says something
+        different and is the newer of the two, hold it: it may be the only
+        place the newer word is, and it must not age out before the fact has
+        been looked at (release_hold lets it go)."""
+        chk = dict(op.check or {})
+        held = False
+        if label == "different" and chk.get("newer") == "memory":
+            held = self.update_short_metadata(str(chk.get("memory_id")), {
+                "held_for": self._check_address(chk), "held_at": time.time(), "held_by_draft": d.id})
+        chk.update({"label": label, "held": bool(held)})
+        if from_guess:
+            chk["label_from"] = "guess"
+        op.check = chk
+        return {"long_term_id": None, "kind": "check", "label": label, "held": bool(held)}
+
     # -- the shape an approval lands in ----------------------------------------
     def _final_shape(self, d: Draft, idx: int, op: DraftOperation, dec: dict[str, Any]) -> dict[str, Any]:
         """What an approved operation will be once the reviewer's fixes are
@@ -651,6 +757,9 @@ class DraftMixin:
             except ValueError:
                 raise DraftError(f"operation {idx}: edited_kind must be one of "
                                  f"{', '.join(k.value for k in DraftOpKind)}")
+        if kind == DraftOpKind.CHECK:
+            raise DraftError(f"operation {idx}: an operation cannot be edited into a check; a check is a question "
+                             "the hippocampus asks, with a memory and a fact of its own")
         target, target_op = op.target_core_id, op.target_op
         if kind in (DraftOpKind.NEW_CORE, DraftOpKind.VERBATIM, DraftOpKind.AGE_OUT, DraftOpKind.PROMOTE):
             target, target_op = None, None
@@ -776,6 +885,24 @@ class DraftMixin:
         chain = {x.attempt: x for x in self.draft_chain(d.cluster_id or d.id)}
         out = d.model_dump()
         for op, view in zip(d.operations, out["operations"]):
+            if op.kind == DraftOpKind.CHECK:
+                chk = op.check or {}
+                row = (self._shorts_present([str(chk.get("memory_id"))]) or [None])[0]
+                view["memory"] = {"id": chk.get("memory_id"), "content": row["content"] if row else None,
+                                  "ts": (row.get("metadata") or {}).get("ts") if row else None, "gone": row is None}
+                if op.status == OpStatus.PENDING:
+                    view["check_check"] = (
+                        "a question, and it changes nothing in long-term: does the sentence (content) say the same as "
+                        "the fact (check.value), something different, or neither? Answer with \"label\": \"same\", "
+                        "\"different\" or \"neither\""
+                        + (f"; a bare approve takes the small model's guess, {chk.get('guess')!r}. " if chk.get("guess") else
+                           "; there is no guess to take, so it needs one. ")
+                        + "neither is the answer for a question, a plan, or a sentence that is about the same thing and "
+                        "neither agrees nor disagrees. different, when the memory is the newer of the two "
+                        f"(check.newer is {chk.get('newer')!r}), holds the memory in short-term until the fact has been "
+                        "looked at. Which of the two is right is not decided here: that is yours to settle in the "
+                        "store that keeps the fact.")
+                continue
             core_text = None
             if op.kind in _TARGETED:
                 if op.target_op is not None and 0 <= op.target_op < len(d.operations):

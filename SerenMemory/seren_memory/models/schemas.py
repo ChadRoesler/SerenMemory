@@ -191,6 +191,11 @@ class DraftOpKind(str, Enum):
     RETELL = "retell"          # the core's wording becomes the retelling; the old wording hangs under it as its episode
     AGE_OUT = "age_out"        # a short-term at the end of its week, let go: archived to pruned, nothing written to long
     PROMOTE = "promote"        # a satellite recalled on its own, again and again, becomes a core; it stays shared under the core it grew under
+    CHECK = "check"            # a question, not a change: does this sentence of a memory say the same as a fact, something different, or neither
+
+
+# What a check is answered with (DraftOperation.check, the review's "label").
+CHECK_LABELS = ("same", "different", "neither")
 
 
 class OpStatus(str, Enum):
@@ -228,6 +233,12 @@ class DraftOperation(BaseModel):
     rationale: Optional[str] = Field(None, description="The small model's why - shown to the reviewer.")
     redraft_of: Optional[int] = Field(None, description="On a redraft: the index of the denied operation in the previous "
                                       "attempt that this one replaces - how a reviewer sees every version of it.")
+    check: Optional[dict[str, Any]] = Field(None, description="check: what is set against what. memory_id (the "
+                                            "short-term whose sentence `content` is), store / project / key / fact_id "
+                                            "(the fact, in the store that keeps it), value (the fact as it read), "
+                                            "newer ('memory' or 'fact': which of the two is the later word), guess (the "
+                                            "small model's label, when there is a model), and after review: label, "
+                                            "label_from ('guess' when a bare approval took it) and held.")
     # review
     status: OpStatus = Field(default=OpStatus.PENDING)
     critique: Optional[str] = Field(None, description="On deny: what to fix.")
@@ -323,6 +334,12 @@ class SearchRequest(BaseModel):
     # Memory has not learned.
     surroundings_n: int = Field(default=3, ge=0, le=50)
     surroundings_by: str = "recent"
+    # Whether this search counts in the recall ledger (17 Dec 2026). Every search
+    # counted until then, the hippocampus's own while drafting included, and the
+    # ledger is what proposes promoting a satellite: a machine's lookups were being
+    # read as the inhabitant recalling things. False for a caller that is looking
+    # something up for its own work and not remembering.
+    count: bool = True
 
 
 class SearchHit(BaseModel):

@@ -1645,6 +1645,21 @@ class MemoryStore(DraftMixin):
                     held.update(str(x) for x in op.source_short_ids)
         return held
 
+    def held_for_a_fact(self) -> list[dict[str, Any]]:
+        """Short-terms held back from aging out because a reviewed check found
+        them saying something different from a fact, and newer than it (17 Dec
+        2026). Each is the row, with held_for (the fact, as "store:project/key"),
+        held_at and held_by_draft in its metadata."""
+        return [r for r in self.get_short_all(limit=None) if (r.get("metadata") or {}).get("held_for")]
+
+    def release_hold(self, entry_id: str) -> bool:
+        """The fact has been looked at: the memory ages like any other again.
+        True when it was held."""
+        rows = [r for r in self.held_for_a_fact() if r["id"] == entry_id]
+        if not rows:
+            return False
+        return self.update_short_metadata(entry_id, {"held_for": None, "held_at": None, "held_by_draft": None})
+
     def aging_short(self, lifetime_seconds: float, within_seconds: float,
                     now: Optional[float] = None) -> list[dict[str, Any]]:
         """The short-terms that reach the end of their lifetime within
@@ -1652,9 +1667,10 @@ class MemoryStore(DraftMixin):
         what a sleep decides about, and the only ones it touches (design note, 22
         Oct 2026). Pinned ones are in the list - a pin never ages out, but
         at the end of its week it is promoted - and say so; ones a pending
-        draft holds are not."""
+        draft holds are not, and neither are ones held for a fact to be
+        looked at (held_for_a_fact)."""
         now = time.time() if now is None else now
-        held = self.held_short_ids()
+        held = self.held_short_ids() | {r["id"] for r in self.held_for_a_fact()}
         line = now + within_seconds - lifetime_seconds
         rows = [r for r in self.get_short_all(limit=None)
                 if r["id"] not in held and float(r["metadata"].get("ts", now) or now) <= line]
@@ -1666,7 +1682,7 @@ class MemoryStore(DraftMixin):
         not pinned and not held by a pending draft or draft. Returns how many."""
         rows = self.get_short_all(limit=None)
         now = time.time()
-        held = self.held_short_ids()
+        held = self.held_short_ids() | {r["id"] for r in rows if (r.get("metadata") or {}).get("held_for")}
         stale = [r for r in rows
                  if not r["metadata"].get("pinned")
                  and r["id"] not in held

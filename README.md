@@ -441,12 +441,14 @@ All optional: with no file at all the defaults below are what runs. `SEREN_MEMOR
 | `GET /` | What this is, its version, and whether a newer release exists. |
 | `GET /health` | Liveness. |
 | `GET /viewer` | The Halls viewer. |
-| `POST /search` | Recall: all three tiers at once, merged by one score. |
+| `POST /search` | Recall: all three tiers at once, merged by one score. `"count": false` leaves the recall ledger alone, for a caller that is looking something up and not remembering. |
 | `POST /by_topic` | Association recall: entries TAGGED with any of `topics`, not vector similarity. Finds an entry that shares a topic with the question even when its wording put it far away. |
 | `GET /memory/{entry_id}` | One memory in full by its id, whichever tier holds it: what a pointer from `/search` opens. |
 | `POST /short` | Write a short-term memory. Real-time, no gate. |
 | `GET /short` | List short-term entries, most recent first. |
-| `GET /short/aging` | The short-terms that reach the end of their lifetime within `within_seconds`, oldest first: what a sleep decides about. |
+| `GET /short/aging` | The short-terms that reach the end of their lifetime within `within_seconds`, oldest first: what a sleep decides about. Ones held for a fact are left out. |
+| `GET /short/held` | The short-terms held back from aging out: a reviewed check found each saying something different from a fact and newer than it. Each says the fact it waits on. |
+| `DELETE /short/{entry_id}/hold` | Let a held short-term age like any other again: the fact has been looked at. 404 when it was not held. |
 | `POST /short/reorbit` | Mark every short-term's orbit again from the cores as they are now. |
 | `DELETE /short/{entry_id}` | Remove a short-term entry. This tier is the scratchpad and is meant to be mutable. |
 | `POST /short/{entry_id}/preserve` | Mark an entry to be promoted VERBATIM at the next sleep, and pin it until then. |
@@ -471,7 +473,7 @@ All optional: with no file at all the defaults below are what runs. `SEREN_MEMOR
 | `GET /drafts` | List drafts, by status. |
 | `GET /drafts/{draft_id}` | One draft. `review=true` shows each operation beside the core it would change. |
 | `GET /drafts/{draft_id}/chain` | A draft's whole chain: every attempt, with its verdicts. |
-| `POST /drafts/{draft_id}/review` | Approve or deny operations, one verdict each. Approved ones are applied now. |
+| `POST /drafts/{draft_id}/review` | Approve or deny operations, one verdict each. Approved ones are applied now. A `check` operation is answered with `"label"` (`same`, `different`, `neither`) and writes nothing to long-term. |
 | `POST /drafts/{draft_id}/close` | Close a reviewed draft: its chain has landed. |
 | `POST /tidy` | The mechanical steps of a sleep, each opt-in per call: age out short-terms, turn completed intents into records, sweep the pruned collection, execute the purge flags. |
 | `GET /audit` | Every sleep's chain end to end, and how each drafting model did. |
