@@ -28,7 +28,6 @@ import time
 import pytest
 
 from seren_memory.config import ConsolidatorConfig, LifetimeConfig, MemoryConfig
-from seren_memory.mcp.tools import MemoryToolImpl
 
 DAY = 24 * 3600
 FACT = "The door is green."
@@ -41,6 +40,13 @@ GATE = "The gate at the side squeaks when it rains."
 def client(make_client):
     return make_client(MemoryConfig(consolidator=ConsolidatorConfig(enabled=False, pruned_safety_days=1),
                                     lifetimes=LifetimeConfig(short_term_seconds=8 * DAY)))
+
+
+@pytest.fixture
+def tools(client):
+    pytest.importorskip("mcp")      # the [mcp] extra; CI runs without it too
+    from seren_memory.mcp.tools import MemoryToolImpl
+    return MemoryToolImpl(client.app.state.store, client.app.state.config)
 
 
 def _short(client, content, topic="house", age_days=0.0):
@@ -239,8 +245,7 @@ def test_the_review_shows_the_core_and_says_nothing_is_held(client):
     assert "a bare approve takes the small model's guess, 'different'" in said
 
 
-def test_the_tools_list_the_cores_at_odds_and_settle_them(client):
-    tools = MemoryToolImpl(client.app.state.store, client.app.state.config)
+def test_the_tools_list_the_cores_at_odds_and_settle_them(client, tools):
     core = _core(client)
     assert tools.cores_at_odds() == {"count": 0, "marks": 0, "cores": []}
     _answer(client, core, RED)
