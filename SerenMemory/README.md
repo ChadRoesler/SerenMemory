@@ -469,6 +469,17 @@ old it grows, until `DELETE /short/{entry_id}/hold` lets it go. `GET
 is right is not decided here: that is settled in the store that keeps the
 fact, by whoever lives in it.
 
+A check can ask about a **core** as well (`check.tier` says which, set on
+submit: `short` or `long`; a satellite or a superseded core is refused). A
+core does not age out, so nothing is held. `different` **marks** the core as
+at odds with the fact, whichever of the two is the newer: `GET /long/at-odds`
+lists the marked cores, a recalled core carries the mark in its surroundings
+(`at_odds`), and `DELETE /long/{entry_id}/at-odds` drops it. The core's words
+are never changed by a check. Because a core is reworded as it grows, the
+asker can say which words it asked about (`check.part`, a short mark of its
+own): the same fact set against other words of the same core is then another
+question.
+
 A search can also say it is not a recall: `POST /search` with `"count": false`
 leaves the recall ledger alone. A machine looking something up for its own
 work (a hippocampus finding the nearest cores while it drafts) is not the
@@ -692,6 +703,8 @@ All optional: with no file at all the defaults below are what runs. `SEREN_MEMOR
 | `GET /long` | List long-term memories. Superseded ones and satellites are hidden unless asked for. |
 | `GET /long/map` | Every core and satellite placed in three dimensions by what it means, with the links between them. What the Halls' Map draws. |
 | `GET /long/hot-satellites` | The satellites that keep being the episode a core was found through, most recalled first. What the hippocampus reads to propose a promotion. |
+| `GET /long/at-odds` | The live cores a reviewed check found saying something different from a fact, each with its marks: the fact, the sentence, which was the later word. |
+| `DELETE /long/{entry_id}/at-odds` | Drop a core's at-odds marks (all, or with `fact` only those against one fact). The mark goes; the memory is not touched. |
 | `GET /long/{entry_id}/satellites` | A core's surroundings: its supporting episodes, oldest first, and the core it superseded. |
 | `POST /long/{entry_id}/forget` | Flag a long-term memory for purging at the next sleep. A reason is required. |
 | `POST /long/{entry_id}/purge` | Purge now: the entry, its satellites, the short-terms it came from, and every migration backup beside the store, leaving a tombstone. The emergency door. |
@@ -723,6 +736,7 @@ All optional: with no file at all the defaults below are what runs. `SEREN_MEMOR
 |-----------|----------------|
 | `tests/test_search.py`, `test_by_topic.py` | Unified recall and the association edge (topic-tag match; one name spelled two ways is one tag unless `spelling: "exact"`) |
 | `tests/test_check_ops.py` | A draft's `check` operation: answered with a label and never denied, `different` and newer holds the memory from aging until released, and a search with `count: false` leaves the recall ledger alone |
+| `tests/test_core_checks.py` | A check that asks about a core: a satellite or a superseded core is refused, `different` marks the core as at odds with the fact whichever is newer and holds nothing, the mark rides in a recall and is dropped by hand, and other words of the same core are another question |
 | `tests/test_drafts.py`, `test_brief.py` | The hippocampus's drafts: per-operation review, satellites, supersession, the purge cascade, the close, the `/dockets` alias; briefs |
 | `tests/test_store_hygiene.py` | The chroma boundary: cosine everywhere, crash-safe rebuilds, distilled re-embed on migration, metadata keys that can be removed |
 | `tests/test_embedder.py` | The embedder stamp, the boot guard, migration and its restore |

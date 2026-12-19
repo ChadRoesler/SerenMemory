@@ -87,6 +87,19 @@ def _clean_meta(d: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def odds_in(meta: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The facts a core is marked as at odds with (metadata.at_odds), as a
+    list of marks; empty when there are none. Read from a row as chroma keeps
+    it (a JSON string) or as _zip_get hands it back (already a list)."""
+    got = (meta or {}).get("at_odds")
+    if isinstance(got, str) and got.strip():
+        try:
+            got = json.loads(got)
+        except ValueError:
+            return []
+    return [m for m in got if isinstance(m, dict)] if isinstance(got, list) else []
+
+
 def _maybe_json(v: Any) -> Any:
     """Reverse of the list/dict encoding in _clean_meta. If a string looks
     like JSON, decode it; otherwise return as-is. Best-effort - a plain
@@ -1659,6 +1672,60 @@ class MemoryStore(DraftMixin):
         if not rows:
             return False
         return self.update_short_metadata(entry_id, {"held_for": None, "held_at": None, "held_by_draft": None})
+
+    # -- a core at odds with a fact (18 Dec 2026) --------------------------------
+    # A short-term that disagrees with a fact is held, because it is about to be
+    # let go. A core is not going anywhere, so nothing is held: it is MARKED, and
+    # the mark is the whole of it. Each mark is {with ("store:project/key"),
+    # fact_id, said (the sentence), part, newer, memory_at, at, draft}. The words
+    # of the core are never touched from here.
+    def mark_at_odds(self, core_id: str, mark: dict[str, Any]) -> bool:
+        """Mark a live core as saying something different from a fact. A
+        second mark for the same fact and the same words replaces the first.
+        False when there is no such live core."""
+        got = self.long.get(ids=[core_id], include=["metadatas"])
+        if not got.get("ids"):
+            return False
+        meta = dict(got["metadatas"][0] or {}) if got.get("metadatas") else {}
+        if meta.get("kind", "core") != "core" or meta.get("superseded_by"):
+            return False
+
+        def which(m: dict[str, Any]) -> tuple:
+            return (m.get("with"), m.get("fact_id"), m.get("part") or m.get("said"))
+
+        marks = [m for m in odds_in(meta) if which(m) != which(mark)] + [mark]
+        return self._apply_metadata_updates(self.long, core_id, {"at_odds": json.dumps(marks)})
+
+    def cores_at_odds(self) -> list[dict[str, Any]]:
+        """Every live core marked as at odds with a fact: the row, with its
+        marks beside it as `at_odds`."""
+        out: list[dict[str, Any]] = []
+        for r in self.get_long_all():
+            meta = r.get("metadata") or {}
+            if not meta.get("at_odds") or meta.get("kind", "core") != "core" or meta.get("superseded_by"):
+                continue
+            marks = odds_in(meta)
+            if marks:
+                out.append({**r, "at_odds": marks})
+        return out
+
+    def settle_at_odds(self, core_id: str, fact: Optional[str] = None,
+                       part: Optional[str] = None) -> list[dict[str, Any]]:
+        """Drop a core's marks: all of them, or the ones against one fact
+        ("store:project/key"), or the one about certain words of it (part).
+        The marks that were dropped; empty when there were none to drop."""
+        got = self.long.get(ids=[core_id], include=["metadatas"])
+        if not got.get("ids"):
+            return []
+        marks = odds_in(dict(got["metadatas"][0] or {}) if got.get("metadatas") else {})
+        gone = [m for m in marks if (fact is None or m.get("with") == fact) and (part is None or m.get("part") == part)]
+        if not gone:
+            return []
+        left = [m for m in marks if m not in gone]
+        # cleared, not dropped: taking a key off a long-term row means deleting and
+        # adding the row again (_replace_metadata), and a mark is not worth that risk
+        self._apply_metadata_updates(self.long, core_id, {"at_odds": json.dumps(left) if left else ""})
+        return gone
 
     def aging_short(self, lifetime_seconds: float, within_seconds: float,
                     now: Optional[float] = None) -> list[dict[str, Any]]:

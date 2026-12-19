@@ -45,7 +45,7 @@ from typing import Optional
 from fastapi import APIRouter, Body, Request
 
 from .. import ranking
-from ..collections import satellite_parents
+from ..collections import odds_in, satellite_parents
 from ..models.schemas import (
     SearchRequest, SearchHit, SearchResponse,
     TopicSearchRequest, TopicHit, TopicSearchResponse,
@@ -368,6 +368,11 @@ def _attach_surroundings(store, hits: list[SearchHit], *, inline: bool, recent: 
             "supersedes": sup,
             "superseded_by": h.metadata.get("superseded_by"),
         }
+        # A core a reviewed check found saying something different from a fact
+        # says so wherever it is recalled (18 Dec 2026). Absent when there is none.
+        odds = odds_in(h.metadata)
+        if odds:
+            out["at_odds"] = [{"with": m.get("with"), "said": m.get("said"), "newer": m.get("newer")} for m in odds]
         if inline:
             if recent <= 0:
                 out["recent"] = []

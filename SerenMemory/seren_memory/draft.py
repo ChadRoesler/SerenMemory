@@ -664,8 +664,9 @@ class DraftMixin:
 
     # -- a check: a question about a memory and a fact --------------------------
     def _check_a_check(self, i: int, op: DraftOperation) -> None:
-        """A check as it must arrive: the memory, the fact, the sentence, and
-        nothing an operation on long-term carries."""
+        """A check as it must arrive: the memory (a short-term, or a live
+        core), the fact, the sentence, and nothing an operation on long-term
+        carries."""
         chk = op.check if isinstance(op.check, dict) else None
         if not chk or not str(chk.get("memory_id") or "").strip() or not str(chk.get("key") or "").strip():
             raise DraftError(f"operation {i} (check) needs check.memory_id and check.key: the memory, and the fact "
@@ -680,11 +681,31 @@ class DraftMixin:
             raise DraftError(f"operation {i}: check.guess must be one of {', '.join(CHECK_LABELS)} (or left out)")
         if chk.get("newer") not in (None, "memory", "fact"):
             raise DraftError(f"operation {i}: check.newer says which is the later word: 'memory' or 'fact'")
-        if not self._shorts_present([str(chk["memory_id"])]):
-            raise DraftError(f"operation {i}: no short-term '{chk['memory_id']}' to check")
-        op.check = {**chk, "memory_id": str(chk["memory_id"]), "store": str(chk.get("store") or "loci"),
-                    "project": str(chk.get("project") or "*"), "key": str(chk["key"]),
+        part = str(chk.get("part") or "").strip()
+        if len(part) > 64 or any(c.isspace() for c in part):
+            raise DraftError(f"operation {i}: check.part is a short mark for the words that were asked about (64 "
+                             "characters at most, no spaces), not the words themselves")
+        tier = self._check_tier(i, str(chk["memory_id"]))
+        op.check = {**chk, "memory_id": str(chk["memory_id"]), "tier": tier, "store": str(chk.get("store") or "loci"),
+                    "project": str(chk.get("project") or "*"), "key": str(chk["key"]), "part": part or None,
                     "guess": str(guess).strip().lower() if guess is not None else None}
+
+    def _check_tier(self, i: int, memory_id: str) -> str:
+        """Where the memory a check asks about lives: "short", or "long" for a
+        live core (18 Dec 2026). A satellite is an episode under a core and a
+        superseded core is history: neither is asked about."""
+        if self._shorts_present([memory_id]):
+            return "short"
+        row = self._long_row(memory_id)
+        if row is None:
+            raise DraftError(f"operation {i}: no short-term or core '{memory_id}' to check")
+        meta = row.get("metadata") or {}
+        if meta.get("superseded_by"):
+            raise DraftError(f"operation {i}: core '{memory_id}' was superseded; a check asks about a live core")
+        if meta.get("kind", "core") != "core":
+            raise DraftError(f"operation {i}: '{memory_id}' is a satellite, an episode under a core; a check asks "
+                             "about a short-term or a core")
+        return "long"
 
     @staticmethod
     def _check_address(chk: dict[str, Any]) -> str:
@@ -693,16 +714,22 @@ class DraftMixin:
     def _mark_checked(self, op: DraftOperation) -> None:
         """Say on the memory that it has been set against this value of this
         fact, so the next sleep does not ask the same question again. A new
-        value of the fact is another question."""
+        value of the fact is another question. So are other words of the same
+        memory, when the asker says which words it asked about (check.part):
+        a core is reworded as it grows, and the sentence that was asked about
+        may not be the one that is there next month."""
         import json
         chk = op.check or {}
-        rows = self._shorts_present([str(chk.get("memory_id"))])
-        if not rows:
+        mid = str(chk.get("memory_id"))
+        long = chk.get("tier") == "long"
+        row = self._long_row(mid) if long else (self._shorts_present([mid]) or [None])[0]
+        if row is None:
             return
-        was = _maybe_json((rows[0].get("metadata") or {}).get("checked")) or []
-        token = self._check_address(chk) + (f"#{chk['fact_id']}" if chk.get("fact_id") else "")
+        was = _maybe_json((row.get("metadata") or {}).get("checked")) or []
+        token = (self._check_address(chk) + (f"#{chk['fact_id']}" if chk.get("fact_id") else "")
+                 + (f"~{chk['part']}" if chk.get("part") else ""))
         seen = sorted({str(x) for x in (was if isinstance(was, list) else [was])} | {token})
-        self.update_short_metadata(rows[0]["id"], {"checked": json.dumps(seen)})
+        self._apply_metadata_updates(self.long if long else self.short, row["id"], {"checked": json.dumps(seen)})
 
     @staticmethod
     def _check_label(idx: int, op: DraftOperation, verdict: str, dec: dict[str, Any]) -> str:
@@ -726,20 +753,34 @@ class DraftMixin:
         return label
 
     def _apply_check(self, d: Draft, op: DraftOperation, label: str, from_guess: bool) -> dict[str, Any]:
-        """Keep the answer on the operation. When the memory says something
+        """Keep the answer on the operation. When a short-term says something
         different and is the newer of the two, hold it: it may be the only
         place the newer word is, and it must not age out before the fact has
-        been looked at (release_hold lets it go)."""
+        been looked at (release_hold lets it go).
+
+        A core that says something different is MARKED as at odds with the
+        fact, whichever is the newer (mark_at_odds). Nothing is held: a core
+        does not age out. But a core is what a recall leads with, so one that
+        disagrees with a fact is worth knowing about from either side."""
         chk = dict(op.check or {})
-        held = False
-        if label == "different" and chk.get("newer") == "memory":
+        long = chk.get("tier") == "long"
+        held = marked = False
+        if label == "different" and long:
+            marked = self.mark_at_odds(str(chk.get("memory_id")), {
+                "with": self._check_address(chk), "fact_id": chk.get("fact_id"), "said": op.content,
+                "part": chk.get("part"), "newer": chk.get("newer"), "memory_at": chk.get("memory_at"),
+                "at": time.time(), "draft": d.id})
+        elif label == "different" and chk.get("newer") == "memory":
             held = self.update_short_metadata(str(chk.get("memory_id")), {
                 "held_for": self._check_address(chk), "held_at": time.time(), "held_by_draft": d.id})
         chk.update({"label": label, "held": bool(held)})
+        out = {"long_term_id": None, "kind": "check", "label": label, "held": bool(held)}
+        if long:
+            chk["marked"] = out["marked"] = bool(marked)
         if from_guess:
             chk["label_from"] = "guess"
         op.check = chk
-        return {"long_term_id": None, "kind": "check", "label": label, "held": bool(held)}
+        return out
 
     # -- the shape an approval lands in ----------------------------------------
     def _final_shape(self, d: Draft, idx: int, op: DraftOperation, dec: dict[str, Any]) -> dict[str, Any]:
@@ -887,21 +928,34 @@ class DraftMixin:
         for op, view in zip(d.operations, out["operations"]):
             if op.kind == DraftOpKind.CHECK:
                 chk = op.check or {}
-                row = (self._shorts_present([str(chk.get("memory_id"))]) or [None])[0]
+                long = chk.get("tier") == "long"
+                row = (self._long_row(str(chk.get("memory_id"))) if long
+                       else (self._shorts_present([str(chk.get("memory_id"))]) or [None])[0])
+                rmeta = (row.get("metadata") or {}) if row else {}
                 view["memory"] = {"id": chk.get("memory_id"), "content": row["content"] if row else None,
-                                  "ts": (row.get("metadata") or {}).get("ts") if row else None, "gone": row is None}
+                                  "ts": (rmeta.get("restated_at") or rmeta.get("created_at")) if long else rmeta.get("ts"),
+                                  "gone": row is None}
+                if long:
+                    view["memory"]["tier"] = "long"
                 if op.status == OpStatus.PENDING:
                     view["check_check"] = (
-                        "a question, and it changes nothing in long-term: does the sentence (content) say the same as "
+                        ("a question about a core, and it changes none of the core's words: " if long else
+                         "a question, and it changes nothing in long-term: ")
+                        + "does the sentence (content) say the same as "
                         "the fact (check.value), something different, or neither? Answer with \"label\": \"same\", "
                         "\"different\" or \"neither\""
                         + (f"; a bare approve takes the small model's guess, {chk.get('guess')!r}. " if chk.get("guess") else
                            "; there is no guess to take, so it needs one. ")
                         + "neither is the answer for a question, a plan, or a sentence that is about the same thing and "
-                        "neither agrees nor disagrees. different, when the memory is the newer of the two "
-                        f"(check.newer is {chk.get('newer')!r}), holds the memory in short-term until the fact has been "
-                        "looked at. Which of the two is right is not decided here: that is yours to settle in the "
-                        "store that keeps the fact.")
+                        "neither agrees nor disagrees. "
+                        + ("different marks the core as at odds with the fact, whichever of the two is the newer "
+                           f"(check.newer is {chk.get('newer')!r}); nothing is held, because a core does not age out. "
+                           "Which of the two is right is not decided here: that is yours to settle, in the store that "
+                           "keeps the fact or with a new memory that rewords the core." if long else
+                           "different, when the memory is the newer of the two "
+                           f"(check.newer is {chk.get('newer')!r}), holds the memory in short-term until the fact has been "
+                           "looked at. Which of the two is right is not decided here: that is yours to settle in the "
+                           "store that keeps the fact."))
                 continue
             core_text = None
             if op.kind in _TARGETED:

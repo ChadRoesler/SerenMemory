@@ -622,13 +622,25 @@ function hslRgba(h, s, l, a) {
 }
 const endId = (e) => (e && typeof e === 'object') ? e.id : e;
 
+// Room to walk (18 Dec 2026): Memory hands the stars back about 800 across
+// however many there are, which was roomy at a few hundred and packed at 1,390
+// (the user: "clustered a bit too compactly", from travelling through it). Past
+// STAR_ROOM_AT stars the cloud grows with the cube root of the count, so a
+// star keeps the same room around it as there come to be more. The stars stay
+// their size, and every hue is still read from Memory's own place, so the
+// colouring is what it was.
+const STAR_ROOM_AT = 500;
+const starRoom = (n) => Math.cbrt(Math.max(1, n / STAR_ROOM_AT));
+
 function mapPrepare(data) {
     MAP.byId = new Map(data.nodes.map(n => [n.id, n]));
+    const room = starRoom(data.nodes.length);
     for (const n of data.nodes) {
         n.subs = [];
         const [x, y, z] = n.pos;
-        n.x = x; n.y = y; n.z = z;
         n.hue = (Math.atan2(z, x) * 180 / Math.PI + 360 + y * 0.15) % 360;
+        n.pos = [x * room, y * room, z * room];
+        [n.x, n.y, n.z] = n.pos;
     }
     for (const n of data.nodes) {
         if (n.kind !== 'satellite') continue;
@@ -654,7 +666,7 @@ function mapNodeColor(n) {
     if (n.was_core) return `rgba(138,147,166,${dim ? 0.08 : 0.55})`;
     if (n.verbatim) return `rgba(255,243,196,${a})`;
     if (n.kind === 'core') return hslRgba(n.hue, 88, n.superseded_by ? 40 : 62, a);
-    return hslRgba(n.hue, 70, 76, dim ? 0.07 : 0.8);
+    return hslRgba(n.hue, 80, 66, dim ? 0.07 : 0.8);
 }
 
 // A node's radius, in the map's own units: the Callosum's sizes (26 Nov 2026),
@@ -772,7 +784,9 @@ function mapKit() {
 // one node's own object: its ball, and for a core its halo
 function mapStar(n) {
     const K = MAP.kit, core = n.kind === 'core', r = mapNodeR(n);
-    n._col = new K.Color().setHSL(n.hue / 360, core ? 0.88 : 0.7, core ? (n.superseded_by ? 0.42 : 0.64) : 0.76);
+    // a satellite a shade deeper than it was (0.7/0.76 washed every one out to
+    // the same pastel, 18 Dec 2026), still quieter than its core
+    n._col = new K.Color().setHSL(n.hue / 360, core ? 0.88 : 0.8, core ? (n.superseded_by ? 0.42 : 0.64) : 0.66);
     const o = new K.Thing();
     n._ball = new K.Mesh(K.ball, core ? K.star(true) : mapSatSkin(n._col, 'sat'));
     n._ball.scale.setScalar(r);
@@ -796,7 +810,12 @@ function mapSatSkin(col, state) {
     if (!m) {
         m = K.star(state !== 'dim');
         m.uniforms.uCol.value.copy(col);
-        if (state === 'lit') m.uniforms.uEmis.value.copy(col).multiplyScalar(0.9); else m.uniforms.uEmis.value.copy(K.dusk);
+        // its own glow in its own colour: a shared slate made every satellite
+        // in shadow the same grey-blue (18 Dec 2026: "sats look super muted so
+        // they all look the same-ish color"). An old wording keeps the slate.
+        if (state === 'lit') m.uniforms.uEmis.value.copy(col).multiplyScalar(0.9);
+        else if (state === 'old') m.uniforms.uEmis.value.copy(K.dusk);
+        else m.uniforms.uEmis.value.copy(col).multiplyScalar(state === 'dim' ? 0.1 : 0.32);
         m.uniforms.uOpacity.value = state === 'dim' ? 0.1 : state === 'old' ? 0.55 : 1;
         m.uniforms.uShine.value = 0.08;
         K.skins.set(key, m);

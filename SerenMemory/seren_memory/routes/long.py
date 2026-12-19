@@ -8,6 +8,9 @@ hatch on short-term). What IS exposed:
     GET  /long                  - list cores (debugging / dashboard)
     GET  /long/{id}/satellites  - the surroundings of a core
     GET  /long/map              - all of it as a constellation, for the Halls' Map
+    GET  /long/at-odds          - the cores a reviewed check found saying
+                                  something different from a fact
+    DELETE /long/{id}/at-odds   - drop such a mark (the mark, never the memory)
     POST /long/{id}/forget      - FLAG a memory: a purge request, executed at
                                   the hippocampus's next sleep with a tombstone
     POST /long/{id}/purge       - execute the purge now, with the cascade
@@ -26,6 +29,8 @@ the hippocampus purges it, leaving a tombstone. This is the ethos made mechanica
 won't hand you the scalpel.
 """
 from __future__ import annotations
+
+from typing import Optional
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
@@ -66,6 +71,31 @@ async def hot_satellites(request: Request, min_hits: int = 3, limit: int = 20):
     store = request.app.state.store
     entries = store.hot_satellites(min_hits=min_hits, limit=limit)
     return {"min_hits": min_hits, "count": len(entries), "entries": entries}
+
+
+@router.get("/at-odds")
+async def at_odds(request: Request):
+    """The live cores marked as at odds with a fact: a reviewed check found
+    each one saying something different from a fact another store keeps (18
+    Dec 2026). Each row carries its marks as `at_odds`: the fact (`with`, as
+    "store:project/key", and `fact_id`), the sentence that differed (`said`),
+    which of the two was the later word when it was asked (`newer`), when it
+    was marked (`at`) and by which draft. Nothing is held and no words are
+    changed: which of the two is right is for whoever lives here."""
+    rows = request.app.state.store.cores_at_odds()
+    rows.sort(key=lambda r: min(float(m.get("at") or 0) for m in r["at_odds"]))
+    return {"count": len(rows), "marks": sum(len(r["at_odds"]) for r in rows), "entries": rows}
+
+
+@router.delete("/{entry_id}/at-odds")
+async def settle_at_odds(request: Request, entry_id: str, fact: Optional[str] = None, part: Optional[str] = None):
+    """Drop a core's at-odds marks: all of them, the ones against one fact
+    (`fact`, as "store:project/key"), or the one about certain words (`part`).
+    The mark goes; the memory is not touched. 404 when there was none."""
+    dropped = request.app.state.store.settle_at_odds(entry_id, fact=fact, part=part)
+    if not dropped:
+        raise HTTPException(404, f"'{entry_id}' carries no such at-odds mark")
+    return {"ok": True, "settled": entry_id, "dropped": dropped}
 
 
 @router.get("/{entry_id}/satellites")

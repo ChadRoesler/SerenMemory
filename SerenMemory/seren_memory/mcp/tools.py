@@ -630,6 +630,10 @@ class MemoryToolImpl:
         the fact has been looked at: it may be the only place the newer word
         is. Which of the two is right is not decided here; settle that in the
         store that keeps the fact.
+        A check can ask about a CORE too (get_draft shows memory.tier "long").
+        There "different" marks the core as at odds with the fact, whichever
+        is the newer, and holds nothing: a core does not age out.
+        cores_at_odds lists them.
 
         WHAT IT CONSUMES, on any attempt. Approving archives the short-terms
         the operation names in source_short_ids, and only those. Where
@@ -718,6 +722,33 @@ class MemoryToolImpl:
         sup = core["metadata"].get("supersedes")
         return {"core": core, "satellites": sats, "count": len(sats),
                 "supersedes": self.store.get_by_id(sup) if sup else None}
+
+    def cores_at_odds(self) -> dict:
+        """The cores a reviewed check found saying something DIFFERENT from a
+        fact another store keeps. Each comes with its marks: the fact (`with`,
+        as "store:project/key"), the sentence that differed (`said`), which of
+        the two was the later word when it was asked (`newer`), and when.
+
+        Nobody has decided which is right: that is yours. If the fact is
+        behind, write it again in the store that keeps it. If the core is
+        behind, a new memory that rewords or supersedes it is how a core
+        changes. If the two do not really disagree, or the core is history
+        worth keeping as it reads, settle_at_odds drops the mark. A recalled
+        core carries the same marks (surroundings.at_odds)."""
+        rows = self.store.cores_at_odds()
+        return {"count": len(rows), "marks": sum(len(r["at_odds"]) for r in rows),
+                "cores": [{"id": r["id"], "content": r["content"], "topic": (r.get("metadata") or {}).get("topic"),
+                           "at_odds": r["at_odds"]} for r in rows]}
+
+    def settle_at_odds(self, core_id: str, fact: Optional[str] = None) -> dict:
+        """Drop a core's at-odds mark once you have looked: every mark on it,
+        or only the ones against one fact (`fact`, as cores_at_odds shows it
+        in `with`). The mark goes and the memory is not touched; the same
+        sentence is not asked about again against the same value of the fact."""
+        dropped = self.store.settle_at_odds(core_id, fact=fact)
+        if not dropped:
+            return {"ok": False, "error": f"'{core_id}' carries no such at-odds mark"}
+        return {"ok": True, "settled": core_id, "dropped": dropped}
 
     def where_else(self, memory_id: str, n: int = 5) -> dict:
         """Where else a long-term memory's story might hang. Changes nothing.
@@ -854,6 +885,8 @@ def register_tools(mcp: FastMCP, store: MemoryStore, config: MemoryConfig) -> Me
     mcp.tool()(impl.review_draft)
     mcp.tool()(impl.get_satellites)
     mcp.tool()(impl.undo_restate)
+    mcp.tool()(impl.cores_at_odds)
+    mcp.tool()(impl.settle_at_odds)
     mcp.tool()(impl.where_else)
     mcp.tool()(impl.link_satellite)
     mcp.tool()(impl.unlink_satellite)

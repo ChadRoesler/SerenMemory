@@ -234,11 +234,14 @@ class DraftOperation(BaseModel):
     redraft_of: Optional[int] = Field(None, description="On a redraft: the index of the denied operation in the previous "
                                       "attempt that this one replaces - how a reviewer sees every version of it.")
     check: Optional[dict[str, Any]] = Field(None, description="check: what is set against what. memory_id (the "
-                                            "short-term whose sentence `content` is), store / project / key / fact_id "
+                                            "short-term or the live core whose sentence `content` is; `tier` says "
+                                            "which, set on submit), store / project / key / fact_id "
                                             "(the fact, in the store that keeps it), value (the fact as it read), "
                                             "newer ('memory' or 'fact': which of the two is the later word), guess (the "
-                                            "small model's label, when there is a model), and after review: label, "
-                                            "label_from ('guess' when a bare approval took it) and held.")
+                                            "small model's label, when there is a model), part (the asker's own mark "
+                                            "for the words it asked about, so other words of the same memory are "
+                                            "another question), and after review: label, label_from ('guess' when a "
+                                            "bare approval took it), held (a short-term) and marked (a core).")
     # review
     status: OpStatus = Field(default=OpStatus.PENDING)
     critique: Optional[str] = Field(None, description="On deny: what to fix.")

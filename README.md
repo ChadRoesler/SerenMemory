@@ -462,6 +462,8 @@ All optional: with no file at all the defaults below are what runs. `SEREN_MEMOR
 | `GET /long` | List long-term memories. Superseded ones and satellites are hidden unless asked for. |
 | `GET /long/map` | Every core and satellite placed in three dimensions by what it means, with the links between them. What the Halls' Map draws. |
 | `GET /long/hot-satellites` | The satellites that keep being the episode a core was found through, most recalled first. What the hippocampus reads to propose a promotion. |
+| `GET /long/at-odds` | The live cores a reviewed check found saying something different from a fact, each with its marks: the fact, the sentence, which was the later word. |
+| `DELETE /long/{entry_id}/at-odds` | Drop a core's at-odds marks (all, or with `fact` only those against one fact). The mark goes; the memory is not touched. |
 | `GET /long/{entry_id}/satellites` | A core's surroundings: its supporting episodes, oldest first, and the core it superseded. |
 | `POST /long/{entry_id}/forget` | Flag a long-term memory for purging at the next sleep. A reason is required. |
 | `POST /long/{entry_id}/purge` | Purge now: the entry, its satellites, the short-terms it came from, and every migration backup beside the store, leaving a tombstone. The emergency door. |

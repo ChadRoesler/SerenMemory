@@ -396,7 +396,10 @@ def create_app(config: MemoryConfig | None = None, embedding_function=None,
                              # 17 Dec 2026: a draft can ask a question about a memory and a fact (check), a
                              # memory newer than a fact it disagrees with is held from aging out, and a
                              # search can be asked not to count in the recall ledger (count: false)
-                             "check_ops", "holds", "quiet_search"]}
+                             "check_ops", "holds", "quiet_search",
+                             # 18 Dec 2026: a check can ask about a core; "different" marks the core as at
+                             # odds with the fact (GET /long/at-odds), and nothing is held
+                             "core_checks"]}
 
     # -- The Halls viewer --
     # Serves the introspection UI same-origin. This isn't just a debug tool -
