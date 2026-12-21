@@ -399,7 +399,10 @@ def create_app(config: MemoryConfig | None = None, embedding_function=None,
                              "check_ops", "holds", "quiet_search",
                              # 18 Dec 2026: a check can ask about a core; "different" marks the core as at
                              # odds with the fact (GET /long/at-odds), and nothing is held
-                             "core_checks"]}
+                             "core_checks",
+                             # 20 Dec 2026: a check's answer can say what its label rests on (basis),
+                             # kept beside the label for the small model to learn the why from
+                             "check_basis"]}
 
     # -- The Halls viewer --
     # Serves the introspection UI same-origin. This isn't just a debug tool -

@@ -152,6 +152,14 @@ def test_different_marks_the_core_whichever_is_the_newer(client, newer):
     assert op["status"] == "approved" and op["check"]["label"] == "different" and op["check"]["marked"] is True
 
 
+def test_a_mark_carries_what_the_answer_rested_on(client):
+    core = _core(client)
+    draft = _submit(client, [_check(core, RED)])
+    _review(client, draft, [{"op": 0, "label": "different", "basis": "red, where the fact says green"}])
+    (mark,) = _at_odds(client)["entries"][0]["at_odds"]
+    assert mark["basis"] == "red, where the fact says green", "whoever settles it sees why it was raised"
+
+
 @pytest.mark.parametrize("label", ["same", "neither"])
 def test_any_other_answer_marks_nothing(client, label):
     core = _core(client)

@@ -241,7 +241,8 @@ class DraftOperation(BaseModel):
                                             "small model's label, when there is a model), part (the asker's own mark "
                                             "for the words it asked about, so other words of the same memory are "
                                             "another question), and after review: label, label_from ('guess' when a "
-                                            "bare approval took it), held (a short-term) and marked (a core).")
+                                            "bare approval took it), basis (what the reviewer said the label rests "
+                                            "on, when said), held (a short-term) and marked (a core).")
     # review
     status: OpStatus = Field(default=OpStatus.PENDING)
     critique: Optional[str] = Field(None, description="On deny: what to fix.")

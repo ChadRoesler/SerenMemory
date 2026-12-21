@@ -549,9 +549,15 @@ class DraftMixin:
             seen.add(idx)
             verdict = str(dec.get("verdict", "")).lower()
             if op.kind == DraftOpKind.CHECK:
-                # answered, not approved or denied: the label is the whole review
-                plan.append((idx, op, "approve", {**dec, "_label": self._check_label(idx, op, verdict, dec)}))
+                # answered, not approved or denied: the label is the whole review,
+                # and the basis, when given, is what the label rests on
+                plan.append((idx, op, "approve", {**dec, "_label": self._check_label(idx, op, verdict, dec),
+                                                  "_basis": self._check_basis(idx, dec)}))
                 continue
+            if dec.get("basis") is not None:
+                raise DraftError(f"operation {idx}: \"basis\" is what a check's label rests on, and operation {idx} "
+                                 f"is {op.kind.value}, not a check; an approval says nothing more, a denial says it "
+                                 "in its critique")
             if verdict == "approve":
                 edited = dec.get("edited_content")
                 if edited is not None:
@@ -603,7 +609,8 @@ class DraftMixin:
         try:
             for idx, op, verdict, dec in plan:
                 if op.kind == DraftOpKind.CHECK:
-                    result = self._apply_check(d, op, dec["_label"], from_guess=dec.get("label") is None)
+                    result = self._apply_check(d, op, dec["_label"], from_guess=dec.get("label") is None,
+                                               basis=dec.get("_basis"))
                     op.status = OpStatus.APPROVED
                     op.note = dec.get("note") or None
                     op.reviewed_at = time.time()
@@ -752,7 +759,28 @@ class DraftMixin:
             raise DraftError(f"operation {idx}: label must be one of {', '.join(CHECK_LABELS)}")
         return label
 
-    def _apply_check(self, d: Draft, op: DraftOperation, label: str, from_guess: bool) -> dict[str, Any]:
+    BASIS_MAX_CHARS = 600
+
+    @classmethod
+    def _check_basis(cls, idx: int, dec: dict[str, Any]) -> Optional[str]:
+        """What a check's label rests on, in the reviewer's words (20 Dec
+        2026). Chad's ask: a label alone teaches the small model WHAT was
+        answered and not why, and the why is what lets it tell a same-topic
+        neighbour from a real disagreement next time. A line or two; left
+        out, the answer is the label alone, as before."""
+        basis = dec.get("basis")
+        if basis is None:
+            return None
+        if not isinstance(basis, str):
+            raise DraftError(f"operation {idx}: basis is a line of text, what the label rests on")
+        basis = " ".join(basis.split())
+        if len(basis) > cls.BASIS_MAX_CHARS:
+            raise DraftError(f"operation {idx}: basis is a line or two ({cls.BASIS_MAX_CHARS} characters at most), "
+                             f"not {len(basis)}: what the label rests on, not the whole argument")
+        return basis or None
+
+    def _apply_check(self, d: Draft, op: DraftOperation, label: str, from_guess: bool,
+                     basis: Optional[str] = None) -> dict[str, Any]:
         """Keep the answer on the operation. When a short-term says something
         different and is the newer of the two, hold it: it may be the only
         place the newer word is, and it must not age out before the fact has
@@ -769,7 +797,7 @@ class DraftMixin:
             marked = self.mark_at_odds(str(chk.get("memory_id")), {
                 "with": self._check_address(chk), "fact_id": chk.get("fact_id"), "said": op.content,
                 "part": chk.get("part"), "newer": chk.get("newer"), "memory_at": chk.get("memory_at"),
-                "at": time.time(), "draft": d.id})
+                "at": time.time(), "draft": d.id, **({"basis": basis} if basis else {})})
         elif label == "different" and chk.get("newer") == "memory":
             held = self.update_short_metadata(str(chk.get("memory_id")), {
                 "held_for": self._check_address(chk), "held_at": time.time(), "held_by_draft": d.id})
@@ -777,6 +805,8 @@ class DraftMixin:
         out = {"long_term_id": None, "kind": "check", "label": label, "held": bool(held)}
         if long:
             chk["marked"] = out["marked"] = bool(marked)
+        if basis:
+            chk["basis"] = out["basis"] = basis
         if from_guess:
             chk["label_from"] = "guess"
         op.check = chk
@@ -943,7 +973,8 @@ class DraftMixin:
                          "a question, and it changes nothing in long-term: ")
                         + "does the sentence (content) say the same as "
                         "the fact (check.value), something different, or neither? Answer with \"label\": \"same\", "
-                        "\"different\" or \"neither\""
+                        "\"different\" or \"neither\", and \"basis\": a line saying what the label rests on (the small "
+                        "model learns the why from it, not only the answer)"
                         + (f"; a bare approve takes the small model's guess, {chk.get('guess')!r}. " if chk.get("guess") else
                            "; there is no guess to take, so it needs one. ")
                         + "neither is the answer for a question, a plan, or a sentence that is about the same thing and "

@@ -169,6 +169,46 @@ def test_an_answer_that_is_not_one_is_refused_and_changes_nothing(client, decisi
     assert "held_for" not in _meta(client, m)
 
 
+def test_an_answer_keeps_what_its_label_rests_on(client):
+    m = _short(client, "We painted the door red on Tuesday.", age_days=9)
+    draft = _submit(client, [_check(m, "We painted the door red on Tuesday.")])
+    why = "the fact says the door is green;\n   the sentence says it was painted red on Tuesday"
+    got = _review(client, draft, [{"op": 0, "label": "different", "basis": why}])
+    said = "the fact says the door is green; the sentence says it was painted red on Tuesday"
+    assert got["results"][0]["basis"] == said, "kept on one line"
+    assert client.get(f"/drafts/{draft}").json()["operations"][0]["check"]["basis"] == said
+
+
+def test_a_basis_rides_on_a_bare_approve_and_can_be_left_out(client):
+    m = _short(client, "We painted the door red on Tuesday.")
+    with_guess = _submit(client, [_check(m, "We painted the door red on Tuesday.", guess="different")])
+    _review(client, with_guess, [{"op": 0, "verdict": "approve", "basis": "red against green"}])
+    chk = client.get(f"/drafts/{with_guess}").json()["operations"][0]["check"]
+    assert chk["label"] == "different" and chk["label_from"] == "guess" and chk["basis"] == "red against green"
+    bare = _submit(client, [_check(m, "The gate still squeaks.", key="gate")])
+    got = _review(client, bare, [{"op": 0, "label": "neither", "basis": "   "}])
+    assert "basis" not in got["results"][0], "a blank basis is no basis"
+    assert "basis" not in client.get(f"/drafts/{bare}").json()["operations"][0]["check"]
+
+
+@pytest.mark.parametrize("decision, why", [
+    ({"op": 0, "label": "same", "basis": ["a", "list"]}, "basis is a line of text"),
+    ({"op": 0, "label": "same", "basis": "x" * 601}, "600 characters at most"),
+])
+def test_a_basis_that_is_not_one_is_refused(client, decision, why):
+    m = _short(client, "We painted the door red on Tuesday.")
+    draft = _submit(client, [_check(m, "We painted the door red on Tuesday.")])
+    assert why in json.dumps(_review(client, draft, [decision], expect=400))
+    assert client.get(f"/drafts/{draft}").json()["operations"][0]["status"] == "pending"
+
+
+def test_a_basis_belongs_to_a_check_only(client):
+    errand = _short(client, "Dropped the library books back.", age_days=9)
+    draft = _submit(client, [{"kind": "age_out", "source_short_ids": [errand]}])
+    said = _review(client, draft, [{"op": 0, "verdict": "approve", "basis": "an errand"}], expect=400)
+    assert "is age_out, not a check" in json.dumps(said)
+
+
 def test_checks_are_reviewed_beside_ordinary_operations(client):
     red = _short(client, "We painted the door red on Tuesday.", age_days=9)
     errand = _short(client, "Dropped the library books back.", age_days=9)

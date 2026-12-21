@@ -620,10 +620,17 @@ class MemoryToolImpl:
         A CHECK IS A QUESTION, NOT A CHANGE. An operation of kind "check" sets
         one sentence of a memory (content) against a fact another store keeps
         (check.value) and asks: does the sentence say the same, something
-        different, or neither? Answer it with a label:
-          {"op": 4, "label": "different"}
+        different, or neither? Answer it with a label, and say in "basis"
+        what the label rests on:
+          {"op": 4, "label": "different",
+           "basis": "the fact says the door is green; the sentence says it has been red since Tuesday"}
+        The basis is a line or two in your words, kept beside the label: the
+        small model is trained on both, so it learns why, not only what. Name
+        the words that decide it (the value that differs, the plan that is
+        not a claim, the subject that only sits nearby). It can be left out,
+        and the answer is the label alone.
         A bare approve takes the small model's guess when there is one
-        (check.guess). A check is never denied; "neither" is the answer for a
+        (check.guess), and can carry a basis too. A check is never denied; "neither" is the answer for a
         question, a plan, or a sentence that neither agrees nor disagrees.
         Nothing is written to long-term. "different", where the memory is the
         newer of the two (check.newer), holds the memory in short-term until
