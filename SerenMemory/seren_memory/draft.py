@@ -550,7 +550,7 @@ class DraftMixin:
             verdict = str(dec.get("verdict", "")).lower()
             if op.kind == DraftOpKind.CHECK:
                 # answered, not approved or denied: the label is the whole review,
-                # and the basis, when given, is what the label rests on
+                # and the basis says what the label rests on (every answer has one)
                 plan.append((idx, op, "approve", {**dec, "_label": self._check_label(idx, op, verdict, dec),
                                                   "_basis": self._check_basis(idx, dec)}))
                 continue
@@ -762,22 +762,30 @@ class DraftMixin:
     BASIS_MAX_CHARS = 600
 
     @classmethod
-    def _check_basis(cls, idx: int, dec: dict[str, Any]) -> Optional[str]:
+    def _check_basis(cls, idx: int, dec: dict[str, Any]) -> str:
         """What a check's label rests on, in the reviewer's words (20 Dec
         2026). Chad's ask: a label alone teaches the small model WHAT was
         answered and not why, and the why is what lets it tell a same-topic
-        neighbour from a real disagreement next time. A line or two; left
-        out, the answer is the label alone, as before."""
+        neighbour from a real disagreement next time.
+
+        Every answer carries one (22 Dec 2026), all three labels and a bare
+        approve of the guess as well: an answer nobody can say the basis of is
+        a guess, and the same line is what whoever settles a held memory or a
+        core at odds reads first. It is the evidence in the pair: for
+        "different" what each one says, for "same" the claim they share, for
+        "neither" what the sentence is about instead."""
         basis = dec.get("basis")
-        if basis is None:
-            return None
-        if not isinstance(basis, str):
+        if basis is not None and not isinstance(basis, str):
             raise DraftError(f"operation {idx}: basis is a line of text, what the label rests on")
-        basis = " ".join(basis.split())
+        basis = " ".join((basis or "").split())
+        if not basis:
+            raise DraftError(f"operation {idx} is a check: say what the label rests on in \"basis\", a line. For "
+                             "\"different\", what each one says; for \"same\", the claim they share; for \"neither\", "
+                             "what the sentence is about instead. A bare approve of the guess needs one too")
         if len(basis) > cls.BASIS_MAX_CHARS:
             raise DraftError(f"operation {idx}: basis is a line or two ({cls.BASIS_MAX_CHARS} characters at most), "
                              f"not {len(basis)}: what the label rests on, not the whole argument")
-        return basis or None
+        return basis
 
     def _apply_check(self, d: Draft, op: DraftOperation, label: str, from_guess: bool,
                      basis: Optional[str] = None) -> dict[str, Any]:
@@ -973,9 +981,10 @@ class DraftMixin:
                          "a question, and it changes nothing in long-term: ")
                         + "does the sentence (content) say the same as "
                         "the fact (check.value), something different, or neither? Answer with \"label\": \"same\", "
-                        "\"different\" or \"neither\", and \"basis\": a line saying what the label rests on (the small "
-                        "model learns the why from it, not only the answer)"
-                        + (f"; a bare approve takes the small model's guess, {chk.get('guess')!r}. " if chk.get("guess") else
+                        "\"different\" or \"neither\", and with \"basis\": a line saying what the label rests on, which every "
+                        "answer needs (for different, what each one says; for same, the claim they share; for "
+                        "neither, what the sentence is about instead)"
+                        + (f"; a bare approve takes the small model's guess, {chk.get('guess')!r}, and still says its basis. " if chk.get("guess") else
                            "; there is no guess to take, so it needs one. ")
                         + "neither is the answer for a question, a plan, or a sentence that is about the same thing and "
                         "neither agrees nor disagrees. "

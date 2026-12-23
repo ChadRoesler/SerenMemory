@@ -93,9 +93,12 @@ def _at_odds(client):
     return client.get("/long/at-odds").json()
 
 
+WHY = "red on Tuesday, where the fact says green"
+
+
 def _answer(client, memory_id, sentence, label="different", **chk):
     draft = _submit(client, [_check(memory_id, sentence, **chk)])
-    return draft, _review(client, draft, [{"op": 0, "label": label}])
+    return draft, _review(client, draft, [{"op": 0, "label": label, "basis": WHY}])
 
 
 # ── as it arrives ────────────────────────────────────────────────────────────
@@ -138,14 +141,14 @@ def test_different_marks_the_core_whichever_is_the_newer(client, newer):
     draft, got = _answer(client, core, RED, newer=newer, part="a1b2c3d4", memory_at=1234.5)
     assert got["status"] == "reviewed"
     assert got["results"] == [{"op": 0, "long_term_id": None, "kind": "check", "label": "different",
-                               "held": False, "marked": True}]
+                               "held": False, "marked": True, "basis": WHY}]
     listed = _at_odds(client)
     assert listed["count"] == 1 and listed["marks"] == 1 and listed["entries"][0]["id"] == core
     (mark,) = listed["entries"][0]["at_odds"]
     assert mark["at"] >= before
     assert {k: v for k, v in mark.items() if k != "at"} == {
         "with": "loci:house/door", "fact_id": "f-1", "said": RED, "part": "a1b2c3d4", "newer": newer,
-        "memory_at": 1234.5, "draft": draft}
+        "memory_at": 1234.5, "draft": draft, "basis": WHY}
     assert client.get("/short/held").json()["count"] == 0, "nothing is held: a core does not age out"
     assert _long(client, core)["content"] == CORE, "and its words are not touched"
     op = client.get(f"/drafts/{draft}").json()["operations"][0]
@@ -165,7 +168,7 @@ def test_any_other_answer_marks_nothing(client, label):
     core = _core(client)
     draft, got = _answer(client, core, RED, label=label)
     assert got["results"][0] == {"op": 0, "long_term_id": None, "kind": "check", "label": label,
-                                 "held": False, "marked": False}
+                                 "held": False, "marked": False, "basis": WHY}
     assert _at_odds(client)["count"] == 0 and not _long(client, core)["metadata"].get("at_odds")
     assert client.get(f"/drafts/{draft}").json()["operations"][0]["check"]["marked"] is False
 
@@ -173,7 +176,7 @@ def test_any_other_answer_marks_nothing(client, label):
 def test_a_short_term_answer_reads_as_it_always_did(client):
     short = _short(client, "We painted the door red on Tuesday.", age_days=9)
     _, got = _answer(client, short, "We painted the door red on Tuesday.")
-    assert got["results"] == [{"op": 0, "long_term_id": None, "kind": "check", "label": "different", "held": True}]
+    assert got["results"] == [{"op": 0, "long_term_id": None, "kind": "check", "label": "different", "held": True, "basis": WHY}]
     assert _at_odds(client)["count"] == 0
 
 
@@ -235,7 +238,7 @@ def test_a_core_gone_when_the_answer_comes_marks_nothing(client):
     assert client.post(f"/long/{core}/purge", json={"reason": "must not exist"}).status_code == 200
     left = client.get(f"/drafts/{draft}").json()
     if left["operations"][0]["status"] == "pending":
-        got = _review(client, draft, [{"op": 0, "label": "different"}])
+        got = _review(client, draft, [{"op": 0, "label": "different", "basis": WHY}])
         assert got["results"][0]["marked"] is False and got["results"][0]["held"] is False
     assert _at_odds(client)["count"] == 0
 

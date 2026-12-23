@@ -58,6 +58,9 @@ def _submit(client, ops, expect=200):
     return r.json().get("id") if expect == 200 else r.json()
 
 
+WHY = "red on Tuesday, where the fact says green"
+
+
 def _review(client, draft_id, decisions, expect=200):
     r = client.post(f"/drafts/{draft_id}/review", json={"decisions": decisions})
     assert r.status_code == expect, r.text
@@ -115,9 +118,9 @@ def test_different_and_newer_holds_the_memory_until_it_is_released(client):
     old = _short(client, "We painted the door red on Tuesday.", age_days=9)
     other = _short(client, "The gate squeaks when it rains.", age_days=9)
     draft = _submit(client, [_check(old, "We painted the door red on Tuesday.")])
-    got = _review(client, draft, [{"op": 0, "label": "different"}])
+    got = _review(client, draft, [{"op": 0, "label": "different", "basis": WHY}])
     assert got["status"] == "reviewed" and got["results"] == [{"op": 0, "long_term_id": None, "kind": "check",
-                                                               "label": "different", "held": True}]
+                                                               "label": "different", "held": True, "basis": WHY}]
     meta = _meta(client, old)
     assert meta["held_for"] == "loci:house/door" and meta["held_by_draft"] == draft and meta["held_at"] > 0
     assert _aging(client) == [other], "held: it is not listed as aging"
@@ -139,7 +142,7 @@ def test_different_and_newer_holds_the_memory_until_it_is_released(client):
 def test_any_other_answer_holds_nothing(client, label, newer):
     old = _short(client, "We painted the door red on Tuesday.", age_days=9)
     draft = _submit(client, [_check(old, "We painted the door red on Tuesday.", newer=newer)])
-    got = _review(client, draft, [{"op": 0, "verdict": "approve", "label": label}])
+    got = _review(client, draft, [{"op": 0, "verdict": "approve", "label": label, "basis": WHY}])
     assert got["results"][0]["label"] == label and got["results"][0]["held"] is False
     assert "held_for" not in _meta(client, old) and _aging(client) == [old]
     op = client.get(f"/drafts/{draft}").json()["operations"][0]
@@ -150,7 +153,7 @@ def test_any_other_answer_holds_nothing(client, label, newer):
 def test_a_bare_approve_takes_the_guess_and_says_so(client):
     m = _short(client, "We painted the door red on Tuesday.")
     draft = _submit(client, [_check(m, "We painted the door red on Tuesday.", guess="different")])
-    got = _review(client, draft, [{"op": 0, "verdict": "approve"}])
+    got = _review(client, draft, [{"op": 0, "verdict": "approve", "basis": WHY}])
     assert got["results"][0]["label"] == "different" and got["results"][0]["held"] is True
     assert client.get(f"/drafts/{draft}").json()["operations"][0]["check"]["label_from"] == "guess"
 
@@ -160,6 +163,10 @@ def test_a_bare_approve_takes_the_guess_and_says_so(client):
     ({"op": 0, "verdict": "deny", "critique": "wrong"}, "not denied"),
     ({"op": 0}, "give \\\"label\\\""),
     ({"op": 0, "label": "maybe"}, "label must be one of"),
+    ({"op": 0, "label": "different"}, "say what the label rests on"),
+    ({"op": 0, "label": "different", "basis": "  \n "}, "say what the label rests on"),
+    ({"op": 0, "label": "same", "basis": ["a", "list"]}, "basis is a line of text"),
+    ({"op": 0, "label": "same", "basis": "x" * 601}, "600 characters at most"),
 ])
 def test_an_answer_that_is_not_one_is_refused_and_changes_nothing(client, decision, why):
     m = _short(client, "We painted the door red on Tuesday.", age_days=9)
@@ -179,27 +186,14 @@ def test_an_answer_keeps_what_its_label_rests_on(client):
     assert client.get(f"/drafts/{draft}").json()["operations"][0]["check"]["basis"] == said
 
 
-def test_a_basis_rides_on_a_bare_approve_and_can_be_left_out(client):
+def test_a_bare_approve_says_its_basis_too(client):
     m = _short(client, "We painted the door red on Tuesday.")
-    with_guess = _submit(client, [_check(m, "We painted the door red on Tuesday.", guess="different")])
-    _review(client, with_guess, [{"op": 0, "verdict": "approve", "basis": "red against green"}])
-    chk = client.get(f"/drafts/{with_guess}").json()["operations"][0]["check"]
+    draft = _submit(client, [_check(m, "We painted the door red on Tuesday.", guess="different")])
+    said = _review(client, draft, [{"op": 0, "verdict": "approve"}], expect=400)
+    assert "A bare approve of the guess needs one too" in json.dumps(said)
+    _review(client, draft, [{"op": 0, "verdict": "approve", "basis": "red against green"}])
+    chk = client.get(f"/drafts/{draft}").json()["operations"][0]["check"]
     assert chk["label"] == "different" and chk["label_from"] == "guess" and chk["basis"] == "red against green"
-    bare = _submit(client, [_check(m, "The gate still squeaks.", key="gate")])
-    got = _review(client, bare, [{"op": 0, "label": "neither", "basis": "   "}])
-    assert "basis" not in got["results"][0], "a blank basis is no basis"
-    assert "basis" not in client.get(f"/drafts/{bare}").json()["operations"][0]["check"]
-
-
-@pytest.mark.parametrize("decision, why", [
-    ({"op": 0, "label": "same", "basis": ["a", "list"]}, "basis is a line of text"),
-    ({"op": 0, "label": "same", "basis": "x" * 601}, "600 characters at most"),
-])
-def test_a_basis_that_is_not_one_is_refused(client, decision, why):
-    m = _short(client, "We painted the door red on Tuesday.")
-    draft = _submit(client, [_check(m, "We painted the door red on Tuesday.")])
-    assert why in json.dumps(_review(client, draft, [decision], expect=400))
-    assert client.get(f"/drafts/{draft}").json()["operations"][0]["status"] == "pending"
 
 
 def test_a_basis_belongs_to_a_check_only(client):
@@ -214,7 +208,7 @@ def test_checks_are_reviewed_beside_ordinary_operations(client):
     errand = _short(client, "Dropped the library books back.", age_days=9)
     draft = _submit(client, [{"kind": "age_out", "source_short_ids": [errand]},
                              _check(red, "We painted the door red on Tuesday.", guess="different")])
-    first = _review(client, draft, [{"op": 1, "label": "different"}])
+    first = _review(client, draft, [{"op": 1, "label": "different", "basis": WHY}])
     assert first["status"] == "pending" and first["pending"] == 1, "the age_out still owes a verdict"
     done = _review(client, draft, [{"op": 0, "verdict": "approve"}])
     assert done["status"] == "reviewed" and done["approved"] == 2 and done["denied"] == 0
@@ -241,7 +235,7 @@ def test_the_review_shows_the_memory_and_says_what_is_asked(client):
     assert "changes nothing in long-term" in view["check_check"] and "'memory'" in view["check_check"]
     no_guess = _submit(client, [_check(m, "The gate still squeaks.", key="gate")])
     assert "no guess to take" in client.get(f"/drafts/{no_guess}", params={"review": True}).json()["operations"][0]["check_check"]
-    _review(client, no_guess, [{"op": 0, "label": "neither"}])
+    _review(client, no_guess, [{"op": 0, "label": "neither", "basis": "a gate, not the door"}])
     answered = client.get(f"/drafts/{no_guess}", params={"review": True}).json()["operations"][0]
     assert "check_check" not in answered and answered["memory"]["gone"] is False, "answered: nothing left to ask"
     said = _meta(client, m)["checked"]
@@ -274,4 +268,4 @@ def test_a_search_asked_not_to_count_leaves_the_recall_ledger_alone(client):
 
 
 def test_the_features_say_so(client):
-    assert {"check_ops", "holds", "quiet_search"} <= set(client.get("/health").json()["features"])
+    assert {"check_ops", "holds", "quiet_search", "check_basis", "check_basis_required"} <= set(client.get("/health").json()["features"])

@@ -624,13 +624,17 @@ class MemoryToolImpl:
         what the label rests on:
           {"op": 4, "label": "different",
            "basis": "the fact says the door is green; the sentence says it has been red since Tuesday"}
-        The basis is a line or two in your words, kept beside the label: the
-        small model is trained on both, so it learns why, not only what. Name
-        the words that decide it (the value that differs, the plan that is
-        not a claim, the subject that only sits nearby). It can be left out,
-        and the answer is the label alone.
+        EVERY ANSWER NEEDS ITS BASIS: a line or two, the evidence in the
+        pair. For "different", what each one says. For "same", the claim they
+        share. For "neither", what the sentence is about instead (a plan, a
+        question, another subject that only sits nearby). It is kept beside
+        the label, shown to whoever settles a held memory or a core at odds,
+        and the small model is trained on both, so it learns why and not
+        only what. An answer without one is refused.
         A bare approve takes the small model's guess when there is one
-        (check.guess), and can carry a basis too. A check is never denied; "neither" is the answer for a
+        (check.guess), and says its basis all the same:
+          {"op": 5, "verdict": "approve", "basis": "both say the gate squeaks in the rain"}
+        A check is never denied; "neither" is the answer for a
         question, a plan, or a sentence that neither agrees nor disagrees.
         Nothing is written to long-term. "different", where the memory is the
         newer of the two (check.newer), holds the memory in short-term until

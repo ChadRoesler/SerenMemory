@@ -402,7 +402,9 @@ def create_app(config: MemoryConfig | None = None, embedding_function=None,
                              "core_checks",
                              # 20 Dec 2026: a check's answer can say what its label rests on (basis),
                              # kept beside the label for the small model to learn the why from
-                             "check_basis"]}
+                             "check_basis",
+                             # 22 Dec 2026: and every answer has to say it (a bare approve too)
+                             "check_basis_required"]}
 
     # -- The Halls viewer --
     # Serves the introspection UI same-origin. This isn't just a debug tool -
