@@ -555,7 +555,13 @@ class MemoryToolImpl:
         against it (an attach aimed where the episode does not orbit, a new
         core whose source orbits an existing one, an age-out of a connected
         short, an episode in two orbits that should be a shared satellite).
-        last_attempt is set when nothing comes back after this one."""
+        last_attempt is set when nothing comes back after this one.
+
+        A draft with checks waiting says how a check is answered ONCE, in
+        checks_how at the top; each check's check_check says only what is
+        its own (the guess, and what "different" would do there). A memory
+        asked about by more than one check is shown in full on the first:
+        the later ones say memory.content_in_op, the index of that one."""
         view = self.store.review_view(draft_id)
         if view is None:
             return {"ok": False, "error": f"no draft '{draft_id}'"}
@@ -734,6 +740,26 @@ class MemoryToolImpl:
         return {"core": core, "satellites": sats, "count": len(sats),
                 "supersedes": self.store.get_by_id(sup) if sup else None}
 
+    def held_memories(self) -> dict:
+        """The short-term memories held back from aging out, oldest hold
+        first: a reviewed check found each one saying something DIFFERENT
+        from a fact, and newer than it, so it may be the only place the newer
+        word is. Each says the fact it waits on (`held_for`, as
+        "store:project/key"), since when, and the draft that asked.
+
+        A hold is not settled here. Look at the fact in the store that keeps
+        it: write it again if it is behind, or say it still holds if the
+        memory is the one that is wrong. Either lets the memory go back to
+        aging like any other, at the hippocampus's next tend."""
+        rows = self.store.held_for_a_fact()
+        rows.sort(key=lambda r: float((r.get("metadata") or {}).get("held_at") or 0))
+        return {"count": len(rows),
+                "memories": [{"id": r["id"], "content": r["content"], "topic": (r.get("metadata") or {}).get("topic"),
+                              "ts": (r.get("metadata") or {}).get("ts"),
+                              "held_for": (r.get("metadata") or {}).get("held_for"),
+                              "held_at": (r.get("metadata") or {}).get("held_at"),
+                              "held_by_draft": (r.get("metadata") or {}).get("held_by_draft")} for r in rows]}
+
     def cores_at_odds(self) -> dict:
         """The cores a reviewed check found saying something DIFFERENT from a
         fact another store keeps. Each comes with its marks: the fact (`with`,
@@ -896,6 +922,7 @@ def register_tools(mcp: FastMCP, store: MemoryStore, config: MemoryConfig) -> Me
     mcp.tool()(impl.review_draft)
     mcp.tool()(impl.get_satellites)
     mcp.tool()(impl.undo_restate)
+    mcp.tool()(impl.held_memories)
     mcp.tool()(impl.cores_at_odds)
     mcp.tool()(impl.settle_at_odds)
     mcp.tool()(impl.where_else)

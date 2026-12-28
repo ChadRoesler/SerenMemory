@@ -229,17 +229,39 @@ def test_an_operation_cannot_be_edited_into_a_check(client):
 def test_the_review_shows_the_memory_and_says_what_is_asked(client):
     m = _short(client, "We painted the door red on Tuesday. The gate still squeaks.")
     with_guess = _submit(client, [_check(m, "We painted the door red on Tuesday.", guess="different")])
-    view = client.get(f"/drafts/{with_guess}", params={"review": True}).json()["operations"][0]
+    whole = client.get(f"/drafts/{with_guess}", params={"review": True}).json()
+    view = whole["operations"][0]
     assert view["memory"]["content"].startswith("We painted the door red") and view["memory"]["gone"] is False
     assert "a bare approve takes the small model's guess, 'different'" in view["check_check"]
-    assert "changes nothing in long-term" in view["check_check"] and "'memory'" in view["check_check"]
+    assert "different would hold this memory" in view["check_check"] and "'memory'" in view["check_check"]
+    how = whole["checks_how"]
+    assert "changes nothing in long-term" in how and "\"basis\"" in how and "holds the memory in short-term" in how
+    assert "about a core" not in how, "no core is asked about in this draft, so nothing is said of them"
+    assert len(view["check_check"]) < 260, "what every check shares is said once, on the draft"
     no_guess = _submit(client, [_check(m, "The gate still squeaks.", key="gate")])
     assert "no guess to take" in client.get(f"/drafts/{no_guess}", params={"review": True}).json()["operations"][0]["check_check"]
     _review(client, no_guess, [{"op": 0, "label": "neither", "basis": "a gate, not the door"}])
-    answered = client.get(f"/drafts/{no_guess}", params={"review": True}).json()["operations"][0]
+    done = client.get(f"/drafts/{no_guess}", params={"review": True}).json()
+    answered = done["operations"][0]
     assert "check_check" not in answered and answered["memory"]["gone"] is False, "answered: nothing left to ask"
+    assert "checks_how" not in done, "and nothing left to explain"
     said = _meta(client, m)["checked"]
     assert (json.loads(said) if isinstance(said, str) else said) == ["loci:house/door#f-1", "loci:house/gate#f-1"]
+
+
+def test_a_memory_asked_about_twice_is_shown_once(client):
+    m = _short(client, "We painted the door red on Tuesday. The gate still squeaks.")
+    other = _short(client, "The shed roof was patched with tar paper.")
+    draft = _submit(client, [_check(m, "We painted the door red on Tuesday.", newer="fact"),
+                             _check(other, "The shed roof was patched with tar paper.", key="shed", newer=None),
+                             _check(m, "The gate still squeaks.", key="gate")])
+    first, second, third = client.get(f"/drafts/{draft}", params={"review": True}).json()["operations"]
+    assert first["memory"]["content"].startswith("We painted the door red") and "content_in_op" not in first["memory"]
+    assert second["memory"]["content"].startswith("The shed roof")
+    assert third["memory"]["content"] is None and third["memory"]["content_in_op"] == 0 and third["memory"]["gone"] is False
+    assert third["content"] == "The gate still squeaks.", "the sentence asked about is always its own"
+    assert "would hold nothing here" in first["check_check"] and "'fact'" in first["check_check"]
+    assert "would hold nothing here" in second["check_check"] and "would hold this memory" in third["check_check"]
 
 
 # ── a search that does not count ─────────────────────────────────────────────

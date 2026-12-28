@@ -963,39 +963,62 @@ class DraftMixin:
             return None
         chain = {x.attempt: x for x in self.draft_chain(d.cluster_id or d.id)}
         out = d.model_dump()
+        # WHAT A CHECK ASKS IS SAID ONCE (28 Dec 2026). Each waiting check used
+        # to carry the whole of it, nine hundred characters a time, and a night's
+        # thirty of them made a draft no reviewer could read in one piece (33
+        # operations, 101,046 characters, on 21 Dec 2026). The draft says it once
+        # (checks_how); each check says only what is its own: the guess, and what
+        # "different" would do here. A memory asked about twice is shown once.
+        waiting = [op for op in d.operations if op.kind == DraftOpKind.CHECK and op.status == OpStatus.PENDING]
+        if waiting:
+            tiers = {(op.check or {}).get("tier") or "short" for op in waiting}
+            how = ("A check is a question, and it changes nothing in long-term: does the sentence (content) say the "
+                   "same as the fact (check.value), something different, or neither? Answer with \"label\": \"same\", "
+                   "\"different\" or \"neither\", and with \"basis\": a line saying what the label rests on, which every "
+                   "answer needs (for different, what each one says; for same, the claim they share; for neither, what "
+                   "the sentence is about instead). A bare approve takes the small model's guess where there is one, "
+                   "and still says its basis. neither is the answer for a question, a plan, or a sentence that is about "
+                   "the same thing and neither agrees nor disagrees. Which of the two is right is not decided here: "
+                   "that is yours to settle, in the store that keeps the fact.")
+            if "short" in tiers:
+                how += (" A check about a short-term memory: different, when the memory is the newer of the two "
+                        "(check.newer), holds the memory in short-term until the fact has been looked at.")
+            if "long" in tiers:
+                how += (" A check about a core (memory.tier \"long\") changes none of the core's words: different marks "
+                        "the core as at odds with the fact, whichever of the two is the newer; nothing is held, because "
+                        "a core does not age out. A core is changed by a new memory that rewords it.")
+            out["checks_how"] = how
+        shown: dict[str, int] = {}
         for op, view in zip(d.operations, out["operations"]):
             if op.kind == DraftOpKind.CHECK:
                 chk = op.check or {}
                 long = chk.get("tier") == "long"
-                row = (self._long_row(str(chk.get("memory_id"))) if long
-                       else (self._shorts_present([str(chk.get("memory_id"))]) or [None])[0])
+                mid = str(chk.get("memory_id"))
+                row = (self._long_row(mid) if long else (self._shorts_present([mid]) or [None])[0])
                 rmeta = (row.get("metadata") or {}) if row else {}
                 view["memory"] = {"id": chk.get("memory_id"), "content": row["content"] if row else None,
                                   "ts": (rmeta.get("restated_at") or rmeta.get("created_at")) if long else rmeta.get("ts"),
                                   "gone": row is None}
+                if row is not None and mid in shown:
+                    # the same memory as an earlier check in this draft: its words are there
+                    view["memory"]["content"] = None
+                    view["memory"]["content_in_op"] = shown[mid]
+                elif row is not None:
+                    shown[mid] = op.index
                 if long:
                     view["memory"]["tier"] = "long"
                 if op.status == OpStatus.PENDING:
+                    newer = chk.get("newer")
                     view["check_check"] = (
-                        ("a question about a core, and it changes none of the core's words: " if long else
-                         "a question, and it changes nothing in long-term: ")
-                        + "does the sentence (content) say the same as "
-                        "the fact (check.value), something different, or neither? Answer with \"label\": \"same\", "
-                        "\"different\" or \"neither\", and with \"basis\": a line saying what the label rests on, which every "
-                        "answer needs (for different, what each one says; for same, the claim they share; for "
-                        "neither, what the sentence is about instead)"
-                        + (f"; a bare approve takes the small model's guess, {chk.get('guess')!r}, and still says its basis. " if chk.get("guess") else
-                           "; there is no guess to take, so it needs one. ")
-                        + "neither is the answer for a question, a plan, or a sentence that is about the same thing and "
-                        "neither agrees nor disagrees. "
-                        + ("different marks the core as at odds with the fact, whichever of the two is the newer "
-                           f"(check.newer is {chk.get('newer')!r}); nothing is held, because a core does not age out. "
-                           "Which of the two is right is not decided here: that is yours to settle, in the store that "
-                           "keeps the fact or with a new memory that rewords the core." if long else
-                           "different, when the memory is the newer of the two "
-                           f"(check.newer is {chk.get('newer')!r}), holds the memory in short-term until the fact has been "
-                           "looked at. Which of the two is right is not decided here: that is yours to settle in the "
-                           "store that keeps the fact."))
+                        ("a question about a core" if long else "a question") + ": label and basis (see checks_how)"
+                        + (f"; a bare approve takes the small model's guess, {chk.get('guess')!r}. " if chk.get("guess") else
+                           "; there is no guess to take, so it needs a label. ")
+                        + (f"different would mark this core as at odds with the fact (check.newer is {newer!r}); "
+                           "nothing is held." if long else
+                           f"different would hold this memory: it is the newer of the two (check.newer is {newer!r})."
+                           if newer == "memory" else
+                           f"different would hold nothing here (check.newer is {newer!r}: the memory is not known to "
+                           "be the newer word)."))
                 continue
             core_text = None
             if op.kind in _TARGETED:

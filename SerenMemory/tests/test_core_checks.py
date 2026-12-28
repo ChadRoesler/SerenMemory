@@ -254,6 +254,9 @@ def test_the_review_shows_the_core_and_says_nothing_is_held(client):
     said = view["check_check"]
     assert "a question about a core" in said and "nothing is held" in said and "'fact'" in said
     assert "a bare approve takes the small model's guess, 'different'" in said
+    how = client.get(f"/drafts/{draft}", params={"review": True}).json()["checks_how"]
+    assert "changes none of the core's words" in how and "a core does not age out" in how
+    assert "holds the memory in short-term" not in how, "no short-term is asked about in this draft"
 
 
 def test_the_tools_list_the_cores_at_odds_and_settle_them(client, tools):
@@ -267,6 +270,21 @@ def test_the_tools_list_the_cores_at_odds_and_settle_them(client, tools):
     settled = tools.settle_at_odds(core)
     assert settled["ok"] is True and settled["dropped"][0]["with"] == "loci:house/door"
     assert tools.settle_at_odds(core)["ok"] is False and tools.cores_at_odds()["count"] == 0
+
+
+def test_the_tools_list_the_held_memories(client, tools):
+    assert tools.held_memories() == {"count": 0, "memories": []}
+    m = _short(client, "We painted the door red on Tuesday.")
+    draft = _submit(client, [_check(m, "We painted the door red on Tuesday.")])
+    _review(client, draft, [{"op": 0, "label": "different", "basis": WHY}])
+    got = tools.held_memories()
+    assert got["count"] == 1
+    (row,) = got["memories"]
+    assert (row["id"], row["content"], row["held_for"], row["held_by_draft"]) == (
+        m, "We painted the door red on Tuesday.", "loci:house/door", draft)
+    assert row["held_at"] and row["topic"] == "house"
+    assert client.delete(f"/short/{m}/hold").status_code == 200
+    assert tools.held_memories()["count"] == 0, "let go: nothing is waiting on a fact"
 
 
 def test_the_features_say_so(client):
