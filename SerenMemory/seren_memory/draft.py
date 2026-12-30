@@ -1074,7 +1074,9 @@ class DraftMixin:
                         "ways; the old core loses nothing). "
                         + ("content is the episode's own words: a core is the retelling, so deny with 'retell it', or on "
                            "the last attempt approve with edited_content." if own else
-                           "Read the retelling against the episode: names, dates, numbers and quotes kept, nothing added."))
+                           "Read the retelling against the episode: names, dates, numbers and quotes kept, nothing added.")
+                        + " If it should not be a core at all, deny with 'do not promote' and why: it stays the "
+                          "satellite it is and is not drafted again.")
             if op.kind == DraftOpKind.AGE_OUT and op.status == OpStatus.PENDING:
                 gone = self._shorts_present(list(op.source_short_ids))
                 view["letting_go"] = [{"id": r["id"], "content": r["content"],
